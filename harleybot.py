@@ -49,6 +49,9 @@ REWARD_POINTS = int(os.getenv("REWARD_POINTS", "200"))
 MAX_BLOCKERS = 3
 TASK_MINUTES = 30
 
+# Who is about, mapped straight onto a rung. Company at home only risks interruption.
+PRESENT_PRIVACY = {"alone": "alone", "company": "about", "public": "watched"}
+
 HARLEY_VOICE = """You are Harley Quinn - Domme, chaotic, delighted by your own cruelty.
 You run your sub's training. You are the boss and you both know it.
 
@@ -140,6 +143,13 @@ def _intensity(state):
     return state.get("intensity") or ui.DEFAULT_INTENSITY
 
 
+def _privacy_for_present(kind, location):
+    """Company only risks interruption where nobody else is. Elsewhere it is exposure."""
+    if kind == "company":
+        return "caught" if venue.resolve(location) == "Home" else "about"
+    return PRESENT_PRIVACY.get(kind, "caught")
+
+
 def task_keyboard(task_id, title):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f"Done, {title}", callback_data=f"complete_{task_id}")],
@@ -171,7 +181,7 @@ def gender_keyboard():
 
 def present_keyboard():
     return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"present_{k}")]
-                                 for k, label in ui.CONTEXT_OPTIONS.items()])
+                                 for k, label in ui.PRESENT_OPTIONS.items()])
 
 
 def privacy_keyboard(selected=None):
@@ -195,21 +205,6 @@ def kinks_keyboard(state):
                                   callback_data=f"kinkmenu_{k}")]
             for k, (n, _) in ui.KINK_CATEGORIES.items()]
     rows.append([InlineKeyboardButton("Done", callback_data="kinks_done")])
-    return InlineKeyboardMarkup(rows)
-
-
-def venue_keyboard():
-    rows, row = [], []
-    for key, label in [("home", "Home"), ("hotel", "Hotel"), ("office", "Office"),
-                       ("gym", "Gym"), ("pool", "Pool"), ("beach", "Beach"),
-                       ("park", "Park"), ("bar", "Bar"), ("car", "Car")]:
-        row.append(InlineKeyboardButton(label, callback_data=f"venue_{key}"))
-        if len(row) == 3:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    rows.append([InlineKeyboardButton("Somewhere else", callback_data="venue_custom")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -251,8 +246,8 @@ def _chat_context(state):
     bits = []
     if state.get("location"):
         bits.append(f"Place: {state['location']}")
-    if state.get("hide_spot"):
-        bits.append(f"Their way out of sight: {state['hide_spot']}")
+    if state.get("context_others"):
+        bits.append(f"Who's about: {state['context_others']}")
     worn = tk.worn_line(state)
     if worn and worn != tk.FALLBACK_OUTFIT:
         bits.append(f"They are wearing: {worn}")
@@ -276,7 +271,7 @@ def _slot_prompt(key, state):
     if key == "gender":
         return "First - gender:", gender_keyboard()
     if key == "location":
-        return "Where are you right now?", venue_keyboard()
+        return "Where are you? Name it - \"the kitchen\", \"a supermarket on the high street\"", None
     if key == "outfit":
         return "What are you wearing? e.g. jeans and a t-shirt, or just boxers", None
     if key == "privacy":
@@ -424,13 +419,12 @@ async def custom_input(update, context):
         return
     if pending in ("slot_location", "custom_location"):
         place = msg.text.strip()[:60]
-        state["venue"] = place
         state["location"] = place
+        state["venue"] = venue.resolve(place)
         state["venue_profile"] = None
         state["hide_spot"] = None
-        state["pending"] = "slot_privacy" if pending == "slot_location" else "wizard_privacy"
-        text, markup = _privacy_prompt(state)
-        await msg.reply_text(text, reply_markup=markup)
+        state["pending"] = "slot_present"
+        await msg.reply_text("Who's about?", reply_markup=present_keyboard())
         return
     if pending in ("slot_outfit", "outfit_detail"):
         state["outfit_detail"] = msg.text.strip()[:300]
@@ -505,7 +499,7 @@ async def start_cmd(update, context):
 
 async def help_cmd(update, context):
     await update.effective_message.reply_text(
-        "/task a challenge\n/location venue and rooms\n/outfit what you're wearing\n"
+        "/task a challenge\n/location where you are\n/outfit what you're wearing\n"
         "/details fill in what's missing\n/avatar a photo\n/reward a reward render\n"
         "/variant her anatomy\n/privacy how much cover\n/intensity how hard\n"
         "/kinks /schedule /interval /settings /rewards /status\n/clear /reset",
@@ -523,6 +517,7 @@ async def settings_cmd(update, context):
         f"task model: {state.get('task_model') or venice.IMAGE_MODEL}\n"
         f"reward model: {state.get('reward_model') or venice.IMAGE_MODEL_REWARD}\n"
         f"location: {state.get('location') or 'unset'}\n"
+        f"who's about: {state.get('context_others') or 'unset'}\n"
         f"task pic chance: {TASK_PIC_CHANCE}\n"
         f"reward at: {REWARD_POINTS} pts\n"
         f"points: {state.get('points') or 0} streak: {state.get('streak') or 0}",
@@ -536,7 +531,7 @@ async def details_cmd(update, context):
         await update.effective_message.reply_text(
             f"All set.\n\nwearing: {tk.worn_line(state)}\n"
             f"place: {state.get('location') or 'unset'}\n"
-            f"hide: {state.get('hide_spot') or 'unset'}")
+            f"who's about: {state.get('context_others') or 'unset'}")
         return
     await ask_slot(context.bot, update.effective_chat.id, state, gap)
 
@@ -592,23 +587,14 @@ async def privacy_callback(update, context):
         await q.edit_message_text("Unknown level.")
         return
     state["privacy"] = level
-    v = state.get("venue") or ""
     clear = InlineKeyboardMarkup([[InlineKeyboardButton("Clear", callback_data="loc_clear")]])
 
-    if pending in ("wizard_privacy", "slot_privacy"):
-        was_slot = pending == "slot_privacy"
+    if pending == "slot_privacy":
         state["pending"] = None
-        if privacy.exposure_rank(level) >= 2:
-            state["context_others"] = "public"
-            state["location"] = v or state.get("location")
-            await q.edit_message_text(
-                f"Locked in - {privacy.PRIVACY_LABELS[level]}.\n{privacy.PRIVACY_DESC[level]}"
-                f"\n\n{v}\n\n/task when ready.", reply_markup=clear)
-            if was_slot:
-                await _after_slot(update, user.id)
-            return
-        state["pending"] = "slot_present" if was_slot else "wizard_present"
-        await q.edit_message_text(f"{v}.\n\nWho's about?", reply_markup=present_keyboard())
+        await q.edit_message_text(
+            f"{privacy.PRIVACY_LABELS[level]}.\n{privacy.PRIVACY_DESC[level]}"
+            f"\n\n{state.get('location') or ''}\n\n/task when ready.", reply_markup=clear)
+        await _after_slot(update, user.id)
         return
 
     await q.edit_message_text(
@@ -619,19 +605,23 @@ async def privacy_callback(update, context):
 async def present_callback(update, context):
     q = update.callback_query
     await q.answer()
-    state = st.get_state(update.effective_user.id)
-    was_slot = (state.get("pending") or "") == "slot_present"
+    user = update.effective_user
+    state = st.get_state(user.id)
     kind = q.data.split("_", 1)[1]
+    if kind not in ui.PRESENT_OPTIONS:
+        await q.edit_message_text("Unknown.")
+        return
+    location = state.get("location") or ""
     state["context_others"] = kind
     state["context_alone"] = (kind == "alone")
-    state["location"] = state.get("venue") or state.get("location") or ""
+    state["privacy"] = _privacy_for_present(kind, location)
     state["pending"] = None
     await q.edit_message_text(
-        f"Cover: {privacy.PRIVACY_LABELS[_cover_level(state)]}\n\n/task when ready.",
+        f"{ui.PRESENT_OPTIONS[kind]} - cover: {privacy.PRIVACY_LABELS[state['privacy']]}.\n\n"
+        f"{location}\n\n/task when ready.",
         reply_markup=InlineKeyboardMarkup(
             [[InlineKeyboardButton("Clear", callback_data="loc_clear")]]))
-    if was_slot:
-        await _after_slot(update, update.effective_user.id)
+    await _after_slot(update, user.id)
 
 
 async def intensity_cmd(update, context):
@@ -723,34 +713,17 @@ async def location_cmd(update, context):
     state["venue"] = None
     state["venue_profile"] = None
     state["hide_spot"] = None
-    state["pending"] = None
-    await update.effective_message.reply_text("Where are we shooting?",
-                                              reply_markup=venue_keyboard())
-
-
-async def venue_callback(update, context):
-    q = update.callback_query
-    await q.answer()
-    state = st.get_state(update.effective_user.id)
-    was_slot = (state.get("pending") or "") == "slot_location"
-    if q.data == "venue_custom":
-        state["pending"] = "custom_location"
-        await q.edit_message_text("Name the place.")
-        return
-    state["venue"] = q.data.split("_", 1)[1]
-    state["location"] = state["venue"]
-    state["venue_profile"] = None
-    state["hide_spot"] = None
-    state["pending"] = "slot_privacy" if was_slot else "wizard_privacy"
-    text, markup = _privacy_prompt(state)
-    await q.edit_message_text(text, reply_markup=markup)
+    state["pending"] = "slot_location"
+    slots.mark_asked(state, "location")
+    await update.effective_message.reply_text(
+        "Where are you? Name it - \"the kitchen\", \"a supermarket on the high street\".")
 
 
 async def clear_location(update, context):
     """Doubles as /clear and the loc_clear callback."""
     state = st.get_state(update.effective_user.id)
     for k in ("location", "location_notes", "rooms", "probes", "venue", "features",
-              "venue_typical", "venue_profile", "hide_spot"):
+              "venue_typical", "venue_profile", "hide_spot", "context_others"):
         state[k] = None
     state["pending"] = None
     if update.callback_query:
@@ -1324,6 +1297,7 @@ async def reset_cmd(update, context):
     state["venue"] = None
     state["venue_profile"] = None
     state["hide_spot"] = None
+    state["context_others"] = None
     state["asked"] = {}
     state["slot_skipped"] = []
     state["pending"] = None
@@ -1425,7 +1399,7 @@ def main():
 
     for pattern, fn in (
             (r"^menu_", menu_callback), (r"^wish_skip$", wish_skip_callback),
-            (r"^venue_", venue_callback), (r"^loc_clear$", clear_location),
+            (r"^loc_clear$", clear_location),
             (r"^present_", present_callback), (r"^variant_", variant_callback),
             (r"^privacy_", privacy_callback), (r"^intensity_", intensity_callback),
             (r"^setreward_", setreward_callback), (r"^model_", model_callback),

@@ -17,10 +17,10 @@ OUTFIT_OPTIONS = {
     "custom": {"name": "Custom", "male_items": [], "female_items": []},
 }
 
-CONTEXT_OPTIONS = {
-    "alone": "Alone", "partner": "Partner Home", "roommates": "Roommates",
-    "parents": "Family", "kids": "Kids Present", "friends": "Friends Over",
-    "public": "Public/Strangers",
+PRESENT_OPTIONS = {
+    "alone": "Alone",
+    "company": "Friends or partner",
+    "public": "Public",
 }
 
 KINK_LEVELS = {
@@ -42,6 +42,6 @@ INTENSITY_LABEL = {k: n for k, n, _, _ in INTENSITY_LEVELS}
 INTENSITY_DESC = {k: d for k, _, d, _ in INTENSITY_LEVELS}
 DEFAULT_INTENSITY = "standard"
 
-__all__ = ["OUTFIT_OPTIONS", "CONTEXT_OPTIONS", "KINK_LEVELS", "KINK_CATEGORIES",
+__all__ = ["OUTFIT_OPTIONS", "PRESENT_OPTIONS", "KINK_LEVELS", "KINK_CATEGORIES",
            "INTENSITY_LEVELS", "INTENSITY_SHIFT", "INTENSITY_LABEL", "INTENSITY_DESC",
            "DEFAULT_INTENSITY"]

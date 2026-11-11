@@ -4,6 +4,9 @@
 Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
 legwear when there is none - not for missing style. Cover is offered from the profile and
 never guarded. The one exception is voice: a task with no Harley in it is the wrong output.
+
+A kink must be physically enacted, not namechecked. Physical kinks get a beat line and force
+a prop; verbal kinks ride in the closing sentence. Each selected kink is checked separately.
 """
 
 import os, re, random, logging
@@ -23,6 +26,7 @@ FALLBACK_OUTFIT = "clothing"
 MAX_ATTEMPTS = 3
 RECENT_KINKS = 12
 SOFT_INTENSITY = ("soft", "gentle")
+MAX_KINKS = 2
 
 RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
 
@@ -56,6 +60,37 @@ GENDER_GUIDELINES = {
 
 PET_NAMES = ("puddin", "doll", "sweetheart", "babe", "darling", "pet", "baby")
 
+# How a kink becomes something the body does. Verbal kinks have no entry - they ride in the
+# closing line instead. Anything with a beat needs an object, so a prop is forced.
+KINK_BEAT = {
+    "temperature": "ice held against the skin, or a cold surface pressed to it",
+    "marking": "something written on the skin with a marker, still legible",
+    "cbt": "balls squeezed or pulled, and held",
+    "anal": "a plug seated, the base showing",
+    "gags": "something in the mouth, muffled",
+    "nipple": "a nipple pinched and held",
+    "spanking": "a hand brought down hard on the arse",
+    "bondage": "wrists held behind the back or tied",
+    "sensory": "eyes shut, or a blindfold on",
+    "breathplay": "breath held, counting it out",
+    "edging": "worked to the edge and stopped",
+    "petplay": "on all fours, face low",
+    "feminization": "something feminine actually worn",
+    "service": "something fetched and held for her",
+}
+
+# Verbal kinks - carried by what is said, not by what moves.
+KINK_VERBAL = {
+    "exposure": "a line about being seen",
+    "exhibitionism": "a line about who could walk in",
+    "humiliation": "a line making him sound ridiculous",
+    "degradation": "a word for what he is",
+    "social_media": "a line about where this would go",
+    "roleplay": "a role played straight, one line of it",
+    "watersports": "a line about needing to piss",
+    "pain": "a line about the sting",
+}
+
 # Written for a male in a shirt. Last resort only, not outfit-accurate.
 FALLBACKS = {
     1: "Up with the shirt, puddin' - hold it under your chest so the underside shows, hip cocked, and tell me what you want done to you.",
@@ -66,7 +101,7 @@ FALLBACKS = {
 }
 
 BODY_LABELS = ("TASK:", "SETTING:", "EXPOSURE:", "PEOPLE:", "CONTEXT:", "COVER:",
-               "RISK:", "PRIVACY:", "LOCATION:", "SKIN:", "MOVE:", "BACKDROP:",
+               "RISK:", "PRIVACY:", "LOCATION:", "SKIN:", "MOVE:", "KINK:", "BACKDROP:",
                "ONLY:", "NOTE:", "STEP:", "RULES:")
 
 LEGWEAR_WORDS = ("trouser", "jean", "shorts", "jogger", "sweatpant", "legging",
@@ -83,6 +118,7 @@ ANATOMY_WORDS = ("cock", "balls", "arse", "ass", "chest", "breast", "nipple",
                  "strip", "cage")
 QUIET_WORDS = ("nobody", "no one", "deserted", "empty", "empties")
 PHONE_WORDS = ("phone", "camera")
+MIRROR_WORDS = ("mirror", "glass", "reflection")
 
 GEAR_PHYSICS = {
     "cage": "worn on the cock and invisible until whatever is over it moves. Over trousers: fly open, waistband to mid-thigh, underwear with it. Over a thong or nothing: the waistband down or aside is the whole job. A shirt off reveals nothing. It can be lifted off, but then it is an object in your hand and no longer worn - say which.",
@@ -157,6 +193,10 @@ def _relocates(move):
     return bool(move) and any(w in move.lower() for w in OUT_WORDS)
 
 
+def _names_mirror(move):
+    return bool(move) and any(w in move.lower() for w in MIRROR_WORDS)
+
+
 def subject_noun(state, outfit):
     low = (outfit or "").lower()
     if "cage" in low or "chastity" in low:
@@ -172,16 +212,14 @@ def _pick_move(risk, state, subject):
 
 
 def _select_kinks(yes, okay, recent=()):
+    """One primary, one secondary at most. More than two does not fit three sentences."""
     recent = set(recent)
     yes = [k for k in yes if k not in recent] or list(yes)
     okay = [k for k in okay if k not in recent] or list(okay)
     selected = []
     if yes:
         selected.append(random.choice(yes))
-        rest = [k for k in yes if k not in selected]
-        if rest and random.random() < 0.5:
-            selected.append(random.choice(rest))
-    for _ in range(random.randint(1, 3) - len(selected)):
+    for _ in range(MAX_KINKS - len(selected)):
         avail = [k for k in okay if k not in selected]
         if not avail:
             break
@@ -194,6 +232,7 @@ def _tidy(text):
             if not any(l.strip().upper().startswith(p) for p in BODY_LABELS)]
     text = "\n".join(kept)
     text = text.replace("**", "").replace("__", "")
+    text = text.replace(" \u2014 ", " - ")
     text = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+)\*", r"\1", text)
     text = re.sub(r"_+", "", text)
     text = re.sub(r"[ \t]*\([ \t]*\)", "", text)
@@ -221,7 +260,7 @@ def _parse(response):
         if m:
             setting = m.group(1).strip()
             continue
-        if re.match(r"^[*_#\s]*(EXPOSURE|PEOPLE|CONTEXT|COVER|RISK|PRIVACY|LOCATION)"
+        if re.match(r"^[*_#\s]*(EXPOSURE|PEOPLE|CONTEXT|COVER|RISK|PRIVACY|LOCATION|KINK)"
                     r"[*_]*\s*:", s, re.IGNORECASE):
             continue
         current.append(s)
@@ -231,16 +270,17 @@ def _parse(response):
 
 
 SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line. Never a second draft.
-- The task must be sexual and must express at least one USE kink.
 - Two steps maximum. A conditional counts as two on its own.
 - One action, one photo, photo proof required.
 - No time durations.
 - Never use: {forbidden}
 - The Move line is fixed content. Adapt it to what is worn and what the gear allows; never replace it. It already names the body part correctly - keep that noun.
+- The Move is ONE action plus ONE stance. Do not add a second garment, a second location, or a second stance on top of it.
 - Never name a body part the sub does not have.
 - Obey the gear physics. Never claim an erection in a cage, never ask a blindfolded sub to frame a shot.
 - The task must expose what it photographs. If the subject is under clothing, say what moves and how far.
 - Underwear is not a separate layer. It moves with the garment above it.
+- One garment moves. If the Move takes trousers down, the thong goes with them - it is not a second action.
 - If gear comes off the body, say so, and stop describing it as worn.
 - Only garments named in Wearing exist.
 - A garment goes to mid-thigh or to the ankles. Pick one, never both.
@@ -254,9 +294,9 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - Never say "both hands". One hand holds the camera; say "your free hand".
 - Only use a prop when the thing photographed is in both hands, or the shot needs distance. One prop maximum.
 - Prep comes first. If the prop needs sizing, cutting, filling or arranging, that happens before the action.
-- A mirror is a place, not a prop.
+- A mirror is a place, not a prop. Do not add a mirror if the Move already names a stance - it is a third thing.
 - Say what the photo must show, concretely.
-- The last sentence states what is bare and what the photo shows. Nothing else in it.
+- The last sentence names the body part and what is in frame. Never close on "nothing else".
 - At risk 3 and above an anatomy word appears somewhere, or the task is wrong.
 - Never leave a blank, underscore, bracket or dangling punctuation.
 - Write prose only. No headings, no labels, no bold.
@@ -272,7 +312,7 @@ QUICK = """- This is a quick reveal, not a staged scene. Do not name a fixture o
 
 FULL = """- Build the set piece around the Move line. The Move is the body action; the setting is only where it happens.
 - You have the run of the place for the setting. Name one fitting the Move can be done against.
-- Assume a place like this has the fittings its kind normally does.
+- Assume a place like this has the fittings its kind normally has.
 - If they do not have the room or the thing, they will say so and you rewrite."""
 
 
@@ -289,13 +329,17 @@ def _checks(low, ctx):
         yield "legwear named", any(w in low for w in LEGWEAR_TELLS)
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH)
     yield "no voice", not any(w in low for w in PET_NAMES)
+    # Every selected kink must land, not just one of them.
+    for kink in ctx["selected"]:
+        words = kinks.KINK_TELLS.get(kink, ())
+        if words:
+            yield f"kink '{kink}' not expressed", not any(w in low for w in words)
     if ctx["risk"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
-    if ctx["tells"]:
-        yield "no kink expressed", not any(w in low for w in ctx["tells"])
     if ctx["quick"]:
         yield "phone written in", any(w in low for w in PHONE_WORDS)
         yield "fixture in quick", any(f.lower() in low for f in ctx["fittings"] if len(f) > 4)
+        yield "mirror added in quick", any(w in low for w in MIRROR_WORDS) and not ctx["mirror"]
     if ctx["rung"] >= 2:
         yield "called quiet", any(w in low for w in QUIET_WORDS)
 
@@ -327,6 +371,18 @@ def _underdressed(outfit, location, default):
             f"is not being spotted.\n")
 
 
+def _kink_lines(selected):
+    """A beat the body performs, and a line for anything verbal. Both are optional."""
+    beats = [KINK_BEAT[k] for k in selected if k in KINK_BEAT]
+    verbal = [KINK_VERBAL[k] for k in selected if k in KINK_VERBAL]
+    out = []
+    if beats:
+        out.append(f"KINK BEAT - fold this into the action, do not just name it: {'; '.join(beats)}")
+    if verbal:
+        out.append(f"KINK LINE - carry this in the closing sentence or the aside: {'; '.join(verbal)}")
+    return "\n".join(out)
+
+
 def _prompt(state, prof, outfit, gender, location, others, baseline, stated, default,
             rung, risk, quick, move, selected, forbidden, who, spot, no_cover,
             chosen, blocker_text):
@@ -334,10 +390,14 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     body_parts, note = GENDER_GUIDELINES.get(gender, GENDER_GUIDELINES["nonbinary"])
     legwear = _has_legwear(outfit)
     relocating = _relocates(move) or _relocates(chosen)
+    kink_lines = _kink_lines(selected)
 
     present = privacy.PRIVACY_DESC[baseline]
     if others == "kids":
         present += ", and children may be about"
+
+    needs_prop = (not quick) and (random.random() < PROP_CHANCE or any(
+        k in KINK_BEAT for k in selected))
 
     if quick:
         skin_line = f"Move: {chosen}"
@@ -351,8 +411,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
                  "particular fixture.\n2. Write the task around the Move line and nothing else.")
     else:
         skin_line = f"Move: {chosen}\nSkin cap for risk {risk}: {SKIN_BY_RISK[risk]}"
-        phone = ("propped - both hands free, say what in three words"
-                 if random.random() < PROP_CHANCE
+        phone = ("propped - both hands free, say what in three words" if needs_prop
                  else "in your hand, out of shot - do not mention it")
         cover = COVER_BEATS[level].format(spot=spot)
         if no_cover:
@@ -396,7 +455,8 @@ Wearing: {outfit}
 {lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, default)}Gear physics - obey these: {_gear_notes(outfit) or "nothing special"}
 {anatomy_text}
 DESIRED: {desired_text}
-USE - at least one must actually be expressed: {", ".join(selected)}
+USE - every one of these must land: {", ".join(selected)}
+{kink_lines}
 
 KNOWN BLOCKERS HERE - do not build around these:
 {blocker_text}
@@ -467,7 +527,6 @@ async def generate_task_text(state, session, *, voice, model=None):
         return FALLBACKS[risk], risk, delta, rung
 
     selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [])
-    tells = kinks.tell_words(selected)
     subject = subject_noun(state, outfit)
     chosen = _pick_move(risk, state, subject)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
@@ -478,12 +537,12 @@ async def generate_task_text(state, session, *, voice, model=None):
 
     ctx = {"forbidden": forbidden, "gender": gender, "caged": "cage" in outfit.lower(),
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
-           "risk": risk, "tells": tells, "quick": quick,
+           "risk": risk, "selected": selected, "quick": quick, "mirror": _names_mirror(chosen),
            "fittings": prof.get("fittings") or [], "rung": rung}
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         raw = await venice.chat([{"role": "user", "content": prompt}], voice,
-                                temperature=0.95,
+                                temperature=max(0.6, 0.9 - 0.1 * (attempt - 1)),
                                 model=model or venice.TASK_TEXT_MODEL)
         if not raw:
             continue
