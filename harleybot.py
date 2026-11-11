@@ -23,8 +23,8 @@ logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s
                     level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-TOKEN = (os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or "").strip()
-VENICE_API_KEY = (os.getenv("VENICE_API_KEY") or "").strip()
+TOKEN = (os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or "").strip().strip("\"'")
+VENICE_API_KEY = (os.getenv("VENICE_API_KEY") or "").strip().strip("\"'")
 
 HARLEY_BASE = ("Harley Quinn, white skin, blonde hair in pigtails with red and blue dyed tips, "
                "athletic slim build, lean muscular arms, red and black jester makeup, "
@@ -136,6 +136,10 @@ def _cover_level(state):
     return privacy.baseline(state, venue.resolve(state.get("location") or ""))
 
 
+def _intensity(state):
+    return state.get("intensity") or ui.DEFAULT_INTENSITY
+
+
 def task_keyboard(task_id, title):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f"Done, {title}", callback_data=f"complete_{task_id}")],
@@ -147,7 +151,7 @@ def task_keyboard(task_id, title):
 
 def intensity_keyboard(selected=None):
     rows = []
-    for key, label in (("gentle", "Gentle"), ("standard", "Standard"), ("harsh", "Harsh")):
+    for key, label, _, _ in ui.INTENSITY_LEVELS:
         mark = "\u2713 " if key == selected else ""
         rows.append([InlineKeyboardButton(f"{mark}{label}", callback_data=f"intensity_{key}")])
     return InlineKeyboardMarkup(rows)
@@ -240,7 +244,7 @@ def main_menu():
 
 
 def _task_header(risk, intensity):
-    return f"Risk {risk}/5 ({intensity})\n\n"
+    return f"Risk {risk}/5 ({ui.INTENSITY_LABEL.get(intensity, intensity)})\n\n"
 
 
 def _chat_context(state):
@@ -253,7 +257,7 @@ def _chat_context(state):
     if worn and worn != tk.FALLBACK_OUTFIT:
         bits.append(f"They are wearing: {worn}")
     if state.get("intensity"):
-        bits.append(f"Intensity: {state['intensity']}")
+        bits.append(f"Intensity: {ui.INTENSITY_LABEL.get(state['intensity'], state['intensity'])}")
     return "\n".join(bits)
 
 
@@ -493,7 +497,7 @@ async def start_cmd(update, context):
         return
     await update.effective_message.reply_text(
         f"Harley here.\n\n{state.get('location') or 'No location set'} | "
-        f"{state.get('intensity') or 'standard'} | cover: "
+        f"{ui.INTENSITY_LABEL.get(_intensity(state), 'Standard')} | cover: "
         f"{privacy.PRIVACY_LABELS[_cover_level(state)]} | "
         f"{state.get('points') or 0}/{REWARD_POINTS} pts",
         reply_markup=main_menu())
@@ -513,7 +517,7 @@ async def settings_cmd(update, context):
     await update.effective_message.reply_text(
         f"variant: {state.get('variant') or DEFAULT_VARIANT}\n"
         f"cover: {privacy.PRIVACY_LABELS[_cover_level(state)]}\n"
-        f"intensity: {state.get('intensity') or 'standard'}\n"
+        f"intensity: {ui.INTENSITY_LABEL.get(_intensity(state), 'Standard')}\n"
         f"outfit: {tk.worn_line(state)}\n"
         f"hide spot: {state.get('hide_spot') or 'unset'}\n"
         f"task model: {state.get('task_model') or venice.IMAGE_MODEL}\n"
@@ -632,11 +636,12 @@ async def present_callback(update, context):
 
 async def intensity_cmd(update, context):
     state = st.get_state(update.effective_user.id)
-    current = state.get("intensity") or "standard"
+    current = _intensity(state)
+    lines = "\n".join(f"{i}. {label} - {desc}"
+                      for i, (_, label, desc, _) in enumerate(ui.INTENSITY_LEVELS, start=1))
     await update.effective_message.reply_text(
-        f"How hard should these be? (currently {current})\n\n"
-        f"Gentle takes two bands off the risk and usually leaves the place alone. "
-        f"Harsh adds one. The place still sets the baseline.",
+        f"How hard should these be? (currently {ui.INTENSITY_LABEL[current]})\n\n{lines}\n\n"
+        f"Risk comes from the place. Intensity shifts it.",
         reply_markup=intensity_keyboard(current))
 
 
@@ -644,11 +649,13 @@ async def intensity_callback(update, context):
     q = update.callback_query
     await q.answer()
     key = q.data.split("_", 1)[1]
-    if key not in ("gentle", "standard", "harsh"):
+    if key not in ui.INTENSITY_SHIFT:
         await q.edit_message_text("Unknown.")
         return
     st.get_state(update.effective_user.id)["intensity"] = key
-    await q.edit_message_text(f"Intensity: {key}.", reply_markup=intensity_keyboard(key))
+    await q.edit_message_text(
+        f"Intensity: {ui.INTENSITY_LABEL[key]}.\n{ui.INTENSITY_DESC[key]}",
+        reply_markup=intensity_keyboard(key))
 
 
 async def setreward_cmd(update, context):
@@ -907,7 +914,7 @@ async def _heal_pending(update, context, state, user_id):
 
 
 async def _make_task(state, session):
-    """Generate and persist a task. Returns the Task or None."""
+    """Generate and persist a task. Returns (task, error)."""
     try:
         text, risk, delta, rung = await tk.generate_task_text(
             state, session, voice=HARLEY_VOICE)
@@ -917,6 +924,7 @@ async def _make_task(state, session):
     now = datetime.now(timezone.utc)
     task = st.Task(user_id=state.user_id, task_text=text, risk_level=risk, created_at=now,
                    exposure=delta, exposure_label=privacy.EXPOSURE_LADDER[rung],
+                   kinks_used=", ".join(state.get("kinks_now") or []),
                    expires_at=now + timedelta(minutes=TASK_MINUTES))
     session.add(task)
     session.commit()
@@ -949,7 +957,7 @@ async def issue_task(update, context, label="TASK"):
             await update.effective_message.reply_text(f"Couldn't write that one - {err}")
             return
         _schedule_expiry(context, user.id, task.id)
-        note = _task_header(task.risk_level, state.get("intensity") or "standard")
+        note = _task_header(task.risk_level, _intensity(state))
         await update.effective_message.reply_text(
             f"{label}\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
@@ -1050,14 +1058,19 @@ async def blocker_input(update, context):
                 f"No cover. Dropping it to {privacy.PRIVACY_LABELS[lowered]}.")
         else:
             await update.effective_message.reply_text("Fine. Again.")
-        task, err = await _make_task(state, session)
-        if not task:
+        new, err = await _make_task(state, session)
+        if not new:
             await update.effective_message.reply_text(f"Couldn't rework - {err}")
             return
-        task.verification_attempts = 0
+        task.task_text, task.risk_level = new.task_text, new.risk_level
+        task.exposure, task.exposure_label = new.exposure, new.exposure_label
+        task.kinks_used = new.kinks_used
+        task.verification_attempts, task.followup_target = 0, None
+        task.expires_at = new.expires_at
         task.blocked_count += 1
+        new.status = "superseded"
         session.commit()
-        note = _task_header(task.risk_level, state.get("intensity") or "standard")
+        note = _task_header(task.risk_level, _intensity(state))
         await update.effective_message.reply_text(
             f"REWORKED\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
@@ -1084,11 +1097,12 @@ async def mercy_callback(update, context):
             return
         task.task_text, task.risk_level = new.task_text, new.risk_level
         task.exposure, task.exposure_label = new.exposure, new.exposure_label
+        task.kinks_used = new.kinks_used
         task.verification_attempts, task.followup_target = 0, None
         task.expires_at = new.expires_at
         new.status = "superseded"
         session.commit()
-        note = _task_header(task.risk_level, state.get("intensity") or "standard")
+        note = _task_header(task.risk_level, _intensity(state))
         await context.bot.send_message(chat_id=user.id,
                                        text=f"NEW\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
                                        reply_markup=task_keyboard(task.id, get_title()))
@@ -1304,7 +1318,7 @@ async def reset_cmd(update, context):
     state = st.get_state(uid)
     state["variant"] = DEFAULT_VARIANT
     state["privacy"] = None
-    state["intensity"] = "standard"
+    state["intensity"] = ui.DEFAULT_INTENSITY
     state["location"] = None
     state["location_notes"] = None
     state["venue"] = None
@@ -1352,7 +1366,7 @@ async def scheduled_check(context):
                 minutes=random.randint(state.get("min_interval") or 30,
                                        state.get("max_interval") or 180))
             _schedule_expiry(context, uid, task.id)
-            note = _task_header(task.risk_level, state.get("intensity") or "standard")
+            note = _task_header(task.risk_level, _intensity(state))
             await context.bot.send_message(
                 chat_id=uid, text=f"AUTO\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
                 reply_markup=task_keyboard(task.id, get_title()))
@@ -1379,6 +1393,9 @@ async def error_handler(update, context):
 def main():
     if not TOKEN:
         raise SystemExit("BOT_TOKEN empty")
+    if ":" not in TOKEN:
+        raise SystemExit(
+            f"BOT_TOKEN is not a bot token - missing the ':hash' part (got {len(TOKEN)} chars)")
     if not VENICE_API_KEY:
         raise SystemExit("VENICE_API_KEY empty")
 

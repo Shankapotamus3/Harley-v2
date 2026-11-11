@@ -3,7 +3,7 @@
 
 Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
 legwear when there is none - not for missing style. Cover is offered from the profile and
-never guarded.
+never guarded. The one exception is voice: a task with no Harley in it is the wrong output.
 """
 
 import os, re, random, logging
@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from . import contract, privacy, venue, venue_ai, venice
 from .state import LocationConstraint
 from .tables import kinks
+from .ui import INTENSITY_SHIFT
 
 logger = logging.getLogger(__name__)
 
@@ -20,9 +21,10 @@ EXPOSURE_CHANCE = float(os.getenv("EXPOSURE_CHANCE", "0.35"))
 QUICK_AT = 2
 FALLBACK_OUTFIT = "clothing"
 MAX_ATTEMPTS = 3
+RECENT_KINKS = 12
+SOFT_INTENSITY = ("soft", "gentle")
 
 RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
-INTENSITY_SHIFT = {"gentle": -2, "standard": 0, "harsh": 1}
 
 SKIN_BY_RISK = {
     1: "the item over the subject shifted aside, nothing off",
@@ -52,13 +54,15 @@ GENDER_GUIDELINES = {
     "nonbinary": (["chest", "breasts", "genitals", "ass"], ""),
 }
 
+PET_NAMES = ("puddin", "doll", "sweetheart", "babe", "darling", "pet", "baby")
+
 # Written for a male in a shirt. Last resort only, not outfit-accurate.
 FALLBACKS = {
-    1: "Lift your shirt and hold it under your chest so the underside shows, hip cocked, and say what you want done to you",
-    2: "Ease the waistband down and hold it there, and describe the one thing you'd beg for",
-    3: "Get it out and hold it clear, and say out loud what you'd let someone do to it",
-    4: "Out and held, turned enough to read, and name the thing you'd let them do without asking",
-    5: "Everything out and held up to the lens, and a line about what you'd do if someone walked in",
+    1: "Up with the shirt, puddin' - hold it under your chest so the underside shows, hip cocked, and tell me what you want done to you.",
+    2: "Ease that waistband down and hold it, doll - and describe the one thing you'd beg for.",
+    3: "Get it out and hold it clear, sweetheart - and say out loud what you'd let someone do to it.",
+    4: "Out and held, turned enough to read - and name the thing you'd let them do without asking, babe.",
+    5: "Everything out, held up to the lens, and a line about what you'd do if someone walked in. Go on, doll.",
 }
 
 BODY_LABELS = ("TASK:", "SETTING:", "EXPOSURE:", "PEOPLE:", "CONTEXT:", "COVER:",
@@ -109,6 +113,16 @@ MOVES = {
         "everything out, working yourself with the other hand, held at the edge"],
 }
 
+VOICE = """SHE IS TALKING TO HIM. This is not a brief and not a set of instructions - it is Harley
+giving an order and enjoying it.
+
+- Second person, present tense, imperative. "Get it out." Not "you should get it out."
+- One pet name, two at most: puddin', doll, sweetheart, babe, darling. Never three.
+- One aside, in brackets or after a dash - something she finds funny. Never two.
+- Contractions everywhere. No "in order to", "ensure", "proceed", "utilise".
+- Short sentences. Three clauses is one clause too many.
+- The verbs carry it. She is delighted. Let her be."""
+
 
 def worn_line(state):
     """Canonical outfit line. 'clothing' only when nothing is known."""
@@ -157,7 +171,10 @@ def _pick_move(risk, state, subject):
     return random.choice(pool or pool_all)
 
 
-def _select_kinks(yes, okay):
+def _select_kinks(yes, okay, recent=()):
+    recent = set(recent)
+    yes = [k for k in yes if k not in recent] or list(yes)
+    okay = [k for k in okay if k not in recent] or list(okay)
     selected = []
     if yes:
         selected.append(random.choice(yes))
@@ -243,17 +260,19 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - At risk 3 and above an anatomy word appears somewhere, or the task is wrong.
 - Never leave a blank, underscore, bracket or dangling punctuation.
 - Write prose only. No headings, no labels, no bold.
-- Say "the photo", never "photos"."""
+- Say "the photo", never "photos".
+- The pet name and the aside are part of the task, not decoration. Neither counts toward the sentence limit.
+- Do not put the voice in the way of the action. The order comes first, the flourish around it."""
 
 QUICK = """- This is a quick reveal, not a staged scene. Do not name a fixture of the place.
-- Three sentences. Not four.
+- Three sentences, not four - the aside rides along inside one of them.
 - One hand, phone low and close. No props, no surfaces, nothing to balance on.
 - One item may come off, not a full strip.
 - Count the verbs. More than two actions means cut one."""
 
 FULL = """- Build the set piece around the Move line. The Move is the body action; the setting is only where it happens.
 - You have the run of the place for the setting. Name one fitting the Move can be done against.
-- Assume a place like this has the fittings its kind normally has.
+- Assume a place like this has the fittings its kind normally does.
 - If they do not have the room or the thing, they will say so and you rewrite."""
 
 
@@ -269,6 +288,7 @@ def _checks(low, ctx):
     if not ctx["legwear"] and not ctx["travel"]:
         yield "legwear named", any(w in low for w in LEGWEAR_TELLS)
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH)
+    yield "no voice", not any(w in low for w in PET_NAMES)
     if ctx["risk"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
     if ctx["tells"]:
@@ -360,6 +380,8 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
 This is a sexual task. It is not a wardrobe check and not a puzzle. The body is the subject; the
 place is only where it happens.
 
+{VOICE}
+
 Location: {location}
 Fittings here: {", ".join(prof.get("fittings") or [])}
 Context: {present}
@@ -424,7 +446,8 @@ async def generate_task_text(state, session, *, voice, model=None):
     if random.random() < EXPOSURE_CHANCE:
         move, target = venue.pick_exposure(
             baseline, prof.get("moves") or [], [b.constraint for b in blockers])
-    if intensity == "gentle" and move and random.random() < 0.5:
+    if intensity in SOFT_INTENSITY and move and random.random() < (
+            1.0 if intensity == "soft" else 0.5):
         move, target = None, 0
 
     rung = privacy.exposure_rank(privacy.effective_privacy(baseline, target))
@@ -443,7 +466,7 @@ async def generate_task_text(state, session, *, voice, model=None):
     if not yes and not okay:
         return FALLBACKS[risk], risk, delta, rung
 
-    selected = _select_kinks(yes, okay)
+    selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [])
     tells = kinks.tell_words(selected)
     subject = subject_noun(state, outfit)
     chosen = _pick_move(risk, state, subject)
@@ -473,6 +496,9 @@ async def generate_task_text(state, session, *, voice, model=None):
         body, setting = _parse(raw)
         if not failed and body:
             logger.info(f"task ok on attempt {attempt} at risk {risk}")
+            state["kinks_now"] = selected
+            state["last_kinks_used"] = ((state.get("last_kinks_used") or [])
+                                        + selected)[-RECENT_KINKS:]
             state["recent_moves"] = ((state.get("recent_moves") or []) + [chosen])[-6:]
             if setting:
                 state["recent_settings"] = ((state.get("recent_settings") or []) + [setting])[-8:]

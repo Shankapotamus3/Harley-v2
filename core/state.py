@@ -121,8 +121,7 @@ class Task(Base):
     sharpness = Column(Integer, nullable=True)
     exposure = Column(Integer, default=0)
     exposure_label = Column(Text, nullable=True)
-
-    __table_args__ = ({"schema": None},)
+    kinks_used = Column(Text, nullable=True)
 
 
 class AvatarImage(Base):

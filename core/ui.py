@@ -29,4 +29,19 @@ KINK_LEVELS = {
     "yes": {"emoji": "Y", "name": "Yes", "desc": "Desired"},
 }
 
-__all__ = ["OUTFIT_OPTIONS", "CONTEXT_OPTIONS", "KINK_LEVELS", "KINK_CATEGORIES"]
+# (key, label, description, risk shift). Order is the scale.
+INTENSITY_LEVELS = [
+    ("soft", "Soft", "Two bands down. Clothing mostly stays on.", -2),
+    ("gentle", "Gentle", "A band down, and exposure moves usually skipped.", -1),
+    ("standard", "Standard", "The place sets the risk. No adjustment.", 0),
+    ("harsh", "Harsh", "A band up. More skin, less cover.", 1),
+    ("brutal", "Brutal", "Two bands up. The place barely matters.", 2),
+]
+INTENSITY_SHIFT = {k: s for k, _, _, s in INTENSITY_LEVELS}
+INTENSITY_LABEL = {k: n for k, n, _, _ in INTENSITY_LEVELS}
+INTENSITY_DESC = {k: d for k, _, d, _ in INTENSITY_LEVELS}
+DEFAULT_INTENSITY = "standard"
+
+__all__ = ["OUTFIT_OPTIONS", "CONTEXT_OPTIONS", "KINK_LEVELS", "KINK_CATEGORIES",
+           "INTENSITY_LEVELS", "INTENSITY_SHIFT", "INTENSITY_LABEL", "INTENSITY_DESC",
+           "DEFAULT_INTENSITY"]
