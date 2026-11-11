@@ -10,6 +10,9 @@ a prop; verbal kinks ride in the closing sentence. Each selected kink is checked
 
 Quick tasks use short single-action moves. Sustained action (edging, holding a pose) is only
 allowed once cover is named.
+
+When every attempt fails the fallback is assembled from the brief, carries cover, and names
+the checks that failed so the prompt can be tuned from the chat.
 """
 
 import os, re, random, logging
@@ -33,8 +36,6 @@ RECENT_KINKS = 12
 SOFT_INTENSITY = ("soft", "gentle")
 MAX_KINKS = 2
 
-DEGRADED_NOTE = "\n\n(Safe one - the writer choked. Ask for another if you want it fresh.)"
-
 RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
 
 SKIN_BY_RISK = {
@@ -57,7 +58,6 @@ QUICK_COVER = {
     "watched": "put your back to the flow with {spot} behind you. Unnoticed beats seen and accepted",
 }
 
-# Anything that would be between him and the room. Used only to check, never to prompt.
 COVER_WORDS = ("behind", "back to", "back against", "out of the", "eyeline", "alcove",
                "partition", "pillar", "column", "shelving", "shelf", "corner", "round the",
                "away from", "side of", "facing the")
@@ -100,12 +100,13 @@ KINK_VERBAL = {
     "pain": "a line about the sting",
 }
 
+# Last resort. {X} is the subject noun, {beat} the kink, {cover} the spot.
 FALLBACKS = {
     1: "Lift the hem and hold it, puddin' - {beat}. Photo wants the {X} in frame and nothing in the way.",
     2: "Ease that waistband down and hold it, doll - {beat}. Photo wants the {X} and how far it's gone.",
     3: "Get it out and hold it clear, sweetheart - {beat}. Photo wants the {X} and the skin either side.",
-    4: "Out and held, turned enough to read, babe - {beat}. Photo wants the {X} and the bare arse behind it.",
-    5: "Everything out, held up to the lens, doll - {beat}. Photo wants the {X}, all of it, and nothing hiding it.",
+    4: "Get behind {cover}, babe, ease the waistband to mid-thigh and bring the {X} and balls out - {beat}. Photo wants the {X} and the bare arse behind it.",
+    5: "Behind {cover}, doll, and everything out - {beat}. Photo wants the {X}, all of it, and nothing hiding it.",
 }
 
 DEFAULT_BEAT = {
@@ -166,7 +167,6 @@ MOVES = {
         "everything out, working yourself with the other hand, held at the edge"],
 }
 
-# Single-action moves for quick tasks. No stacking, no second clause.
 QUICK_MOVES = [
     "ease the waistband down and bring the {X} out over it",
     "lift the hem to just under the nipple and hold it",
@@ -268,9 +268,9 @@ def _beat_for(kink, risk):
     return DEFAULT_BEAT[risk]
 
 
-def _fallback(risk, subject, kink):
-    """Assembled from the brief so it still carries the anatomy and a kink."""
-    return FALLBACKS[risk].format(X=_noun(subject), beat=_beat_for(kink, risk))
+def _fallback(risk, subject, kink, spot):
+    return FALLBACKS[risk].format(X=_noun(subject), beat=_beat_for(kink, risk),
+                                  cover=spot or "something")
 
 
 def _tidy(text):
@@ -385,7 +385,6 @@ def _checks(low, ctx):
             yield f"kink '{kink}' not expressed", not any(w in low for w in words)
     if ctx["risk"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
-    # Cover is a fact, not a style choice, once the risk is high and people are about.
     if ctx["rung"] >= 2 and ctx["risk"] >= COVER_AT_RISK and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
         yield "no cover named", not named
@@ -453,6 +452,10 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     needs_prop = (not quick) and (random.random() < PROP_CHANCE or any(
         k in KINK_BEAT for k in selected))
 
+    # At high risk the cover is not optional, so say so plainly instead of leaving it in the rules.
+    must_cover = (rung >= 2 and risk >= COVER_AT_RISK and not no_cover)
+    cover_line = f"MUST APPEAR IN THE TASK - get behind {spot}. " if must_cover else ""
+
     if quick:
         skin_line = f"Move: {chosen}"
         phone = "in your hand, out of shot - do not mention it"
@@ -501,7 +504,7 @@ Context: {present}
 Privacy: {baseline} - {privacy.PRIVACY_DESC[baseline]}
 {_reconcile(stated, default, location)}This setting changes that: {move_line}
 Cover during the task: {level}
-Cover (required): {cover}
+Cover (required): {cover_line}{cover}
 Risk: {risk}/5 - {RISK_LEVELS[risk]}
 {skin_line}
 Phone: {phone}
@@ -580,8 +583,10 @@ async def generate_task_text(state, session, *, voice, model=None):
     subject = subject_noun(state, outfit)
 
     if not yes and not okay:
+        logger.warning("no kinks available at all - serving fallback")
         state["task_degraded"] = True
-        return _fallback(risk, subject, None), risk, delta, rung
+        state["task_failed"] = ["no kinks set to okay or yes"]
+        return _fallback(risk, subject, None, spot), risk, delta, rung
 
     selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [])
     chosen = _pick_move(risk, state, subject, quick)
@@ -597,11 +602,13 @@ async def generate_task_text(state, session, *, voice, model=None):
            "fittings": prof.get("fittings") or [], "rung": rung, "no_cover": no_cover,
            "spot": spot}
 
+    failures = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
         raw = await venice.chat([{"role": "user", "content": prompt}], voice,
                                 temperature=max(0.6, 0.9 - 0.1 * (attempt - 1)),
                                 model=model or venice.TASK_TEXT_MODEL)
         if not raw:
+            failures.append("empty response")
             continue
         low = raw.lower()
         failed = [n for n, bad in _checks(low, ctx) if bad]
@@ -613,6 +620,7 @@ async def generate_task_text(state, session, *, voice, model=None):
         if not failed and body:
             logger.info(f"task ok on attempt {attempt} at risk {risk}")
             state["task_degraded"] = False
+            state["task_failed"] = []
             state["kinks_now"] = selected
             state["last_kinks_used"] = ((state.get("last_kinks_used") or [])
                                         + selected)[-RECENT_KINKS:]
@@ -621,7 +629,9 @@ async def generate_task_text(state, session, *, voice, model=None):
                 state["recent_settings"] = ((state.get("recent_settings") or []) + [setting])[-8:]
             return body, risk, delta, rung
         logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
+        failures.extend(failed or ["empty body"])
 
-    logger.error(f"task fell back at risk {risk} after {MAX_ATTEMPTS} attempts")
+    logger.error(f"task fell back at risk {risk}: {'; '.join(failures)}")
     state["task_degraded"] = True
-    return _fallback(risk, subject, selected[0] if selected else None), risk, delta, rung
+    state["task_failed"] = sorted(set(failures))
+    return _fallback(risk, subject, selected[0] if selected else None, spot), risk, delta, rung
