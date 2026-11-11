@@ -10,9 +10,6 @@ a prop; verbal kinks ride in the closing sentence. Each selected kink is checked
 
 Quick tasks use short single-action moves. Sustained action (edging, holding a pose) is only
 allowed once cover is named.
-
-When every attempt fails the fallback is assembled from the brief, carries cover, and names
-the checks that failed so the prompt can be tuned from the chat.
 """
 
 import os, re, random, logging
@@ -61,6 +58,15 @@ QUICK_COVER = {
 COVER_WORDS = ("behind", "back to", "back against", "out of the", "eyeline", "alcove",
                "partition", "pillar", "column", "shelving", "shelf", "corner", "round the",
                "away from", "side of", "facing the")
+
+# Fittings too generic to count as "naming a fixture" in a quick task.
+GENERIC_FITTINGS = {"seating", "car park", "concourse", "window", "door", "floor",
+                    "corner", "bench", "chair", "table", "counter", "mirror", "wall",
+                    "arcade", "entrance"}
+
+# Phrasing that means the phone is resting on something rather than held.
+PROP_WORDS = ("propped", "prop your", "prop it", "balance it", "balances it",
+              "set the phone", "stand it up", "leans against", "against the wall")
 
 GENDER_GUIDELINES = {
     "male": (["flat chest", "abs", "cock", "balls", "ass"],
@@ -133,9 +139,6 @@ NON_ENGLISH = ("continuar", "continuer", "verdader", "falso", "eikä", "sittemmi
 ANATOMY_WORDS = ("cock", "balls", "arse", "ass", "chest", "breast", "nipple",
                  "pussy", "genitals", "thigh", "hip", "bare", "naked", "nude",
                  "strip", "cage")
-QUIET_WORDS = ("nobody", "no one", "deserted", "empty", "empties")
-PHONE_WORDS = ("phone", "camera")
-MIRROR_WORDS = ("mirror", "glass", "reflection")
 SUSTAINED_WORDS = ("until", "keep going", "work yourself", "hold it there", "edge")
 
 GEAR_PHYSICS = {
@@ -198,6 +201,11 @@ def has_outfit(state):
     return worn_line(state) != FALLBACK_OUTFIT
 
 
+def degraded_note(state):
+    why = ", ".join(state.get("task_failed") or []) or "unknown"
+    return f"\n\n(Safe one - {why}. Ask for another if you want it fresh.)"
+
+
 def _gear_notes(outfit):
     low = (outfit or "").lower()
     hits = []
@@ -219,11 +227,21 @@ def _relocates(move):
 
 
 def _names_mirror(move):
-    return bool(move) and any(w in move.lower() for w in MIRROR_WORDS)
+    return bool(move) and any(w in move.lower() for w in ("mirror", "glass", "reflection"))
 
 
 def _sustained(low):
     return any(w in low for w in SUSTAINED_WORDS)
+
+
+def _claims_quiet(low):
+    """True if the text says the place is empty. 'nobody looking' does not count."""
+    for word in ("nobody", "no one", "deserted", "empty"):
+        for m in re.finditer(rf"\b{re.escape(word)}\b", low):
+            tail = low[m.end():m.end() + 14].lstrip()
+            if not tail.startswith("looking") and not tail.startswith("'s looking"):
+                return True
+    return False
 
 
 def subject_noun(state, outfit):
@@ -351,7 +369,8 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - Do not put the voice in the way of the action. The order comes first, the flourish around it.
 - Sustained action - working yourself, holding a pose, waiting - costs time. Above "caught", only use it once the cover is named and there is a way out if someone comes.
 - At "watched", people are looking at the room, not at him. Say "if anyone looks up", never "someone is watching you".
-- Risk 5 means one garment, one action, held. Not two garments and not a sustained one."""
+- Risk 5 means one garment, one action, held. Not two garments and not a sustained one.
+- The phone is held, not mentioned. "Phone low" is fine; "prop your phone" is not."""
 
 QUICK = """- This is a quick reveal, not a staged scene. Do not name a fixture of the place.
 - Three sentences, not four - the aside rides along inside one of them.
@@ -389,13 +408,15 @@ def _checks(low, ctx):
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
         yield "no cover named", not named
     if ctx["quick"]:
-        yield "phone written in", any(w in low for w in PHONE_WORDS)
-        yield "fixture in quick", any(f.lower() in low for f in ctx["fittings"] if len(f) > 4)
-        yield "mirror added in quick", any(w in low for w in MIRROR_WORDS) and not ctx["mirror"]
+        yield "phone propped in quick", any(w in low for w in PROP_WORDS)
+        yield "distinctive fixture in quick", any(
+            f.lower() in low for f in ctx["fittings"]
+            if len(f) > 4 and f.lower() not in GENERIC_FITTINGS)
+        yield "mirror added in quick", any(w in low for w in ("mirror", "glass")) and not ctx["mirror"]
         if ctx["rung"] >= 2 and _sustained(low) and not any(w in low for w in COVER_WORDS):
             yield "sustained with no cover", True
     if ctx["rung"] >= 2:
-        yield "called quiet", any(w in low for w in QUIET_WORDS)
+        yield "called quiet", _claims_quiet(low)
 
 
 def _reconcile(stated, default, location):
@@ -451,8 +472,6 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
 
     needs_prop = (not quick) and (random.random() < PROP_CHANCE or any(
         k in KINK_BEAT for k in selected))
-
-    # At high risk the cover is not optional, so say so plainly instead of leaving it in the rules.
     must_cover = (rung >= 2 and risk >= COVER_AT_RISK and not no_cover)
     cover_line = f"MUST APPEAR IN THE TASK - get behind {spot}. " if must_cover else ""
 
