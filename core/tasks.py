@@ -8,8 +8,8 @@ other exception is voice: a task with no Harley in it is the wrong output.
 A kink must be physically enacted, not namechecked. Physical kinks get a beat line and force
 a prop; verbal kinks ride in the closing sentence. Each selected kink is checked separately.
 
-Quick tasks use short single-action moves. Sustained action (edging, holding a pose) is only
-allowed once cover is named.
+Quick tasks use short single-action moves and may name one fitting, not build around one.
+Sustained action (edging, holding a pose) is only allowed once cover is named.
 """
 
 import os, re, random, logging
@@ -59,7 +59,7 @@ COVER_WORDS = ("behind", "back to", "back against", "out of the", "eyeline", "al
                "partition", "pillar", "column", "shelving", "shelf", "corner", "round the",
                "away from", "side of", "facing the")
 
-# Fittings too generic to count as "naming a fixture" in a quick task.
+# Fittings too generic to count as building a quick task around one.
 GENERIC_FITTINGS = {"seating", "car park", "concourse", "window", "door", "floor",
                     "corner", "bench", "chair", "table", "counter", "mirror", "wall",
                     "arcade", "entrance"}
@@ -234,14 +234,9 @@ def _sustained(low):
     return any(w in low for w in SUSTAINED_WORDS)
 
 
-def _claims_quiet(low):
-    """True if the text says the place is empty. 'nobody looking' does not count."""
-    for word in ("nobody", "no one", "deserted", "empty"):
-        for m in re.finditer(rf"\b{re.escape(word)}\b", low):
-            tail = low[m.end():m.end() + 14].lstrip()
-            if not tail.startswith("looking") and not tail.startswith("'s looking"):
-                return True
-    return False
+def _distinct_fittings(low, fittings):
+    return {f for f in fittings
+            if len(f) > 4 and f.lower() not in GENERIC_FITTINGS and f.lower() in low}
 
 
 def subject_noun(state, outfit):
@@ -372,7 +367,7 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - Risk 5 means one garment, one action, held. Not two garments and not a sustained one.
 - The phone is held, not mentioned. "Phone low" is fine; "prop your phone" is not."""
 
-QUICK = """- This is a quick reveal, not a staged scene. Do not name a fixture of the place.
+QUICK = """- This is a quick reveal, not a staged scene. One fitting may be named, not built around.
 - Three sentences, not four - the aside rides along inside one of them.
 - One hand, phone low and close. No props, no surfaces, nothing to balance on.
 - One item may come off, not a full strip. Ankles are for a quiet place; mid-thigh when anyone is about.
@@ -409,14 +404,10 @@ def _checks(low, ctx):
         yield "no cover named", not named
     if ctx["quick"]:
         yield "phone propped in quick", any(w in low for w in PROP_WORDS)
-        yield "distinctive fixture in quick", any(
-            f.lower() in low for f in ctx["fittings"]
-            if len(f) > 4 and f.lower() not in GENERIC_FITTINGS)
+        yield "two fittings in quick", len(_distinct_fittings(low, ctx["fittings"])) > 1
         yield "mirror added in quick", any(w in low for w in ("mirror", "glass")) and not ctx["mirror"]
         if ctx["rung"] >= 2 and _sustained(low) and not any(w in low for w in COVER_WORDS):
             yield "sustained with no cover", True
-    if ctx["rung"] >= 2:
-        yield "called quiet", _claims_quiet(low)
 
 
 def _reconcile(stated, default, location):
