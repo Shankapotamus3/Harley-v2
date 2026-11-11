@@ -11,9 +11,9 @@ a prop; verbal kinks ride in the closing sentence. Each selected kink is checked
 Quick tasks use short single-action moves and may name one fitting, not build around one.
 Sustained action (edging, holding a pose) is only allowed once cover is named.
 
-Intensity picks the body band: a 2 is a 2 wherever he is. Public does not change the band, it
-scales the number the sub is shown, because the same act is a bigger deal in an aisle. So the
-content stays achievable and the readout tells the truth about where he is.
+Intensity sets a ceiling, not a slot. A 5 mostly serves 5s but will sometimes hand back a 2,
+so brutal does not mean maximal every time. Public never changes the band - it scales the
+number the sub is shown, because the same act is a bigger deal in an aisle.
 """
 
 import os, re, random, logging
@@ -36,9 +36,11 @@ RECENT_KINKS = 12
 SOFT_INTENSITY = ("soft", "gentle")
 MAX_KINKS = 2
 
-# The band the body is written to. Intensity is the whole input; the place does not move it.
-INTENSITY_RISK = {"soft": 1, "gentle": 2, "standard": 3, "harsh": 4, "brutal": 5}
-DEFAULT_RISK = 3
+# The ceiling each intensity allows. The roll below never exceeds it.
+INTENSITY_CEILING = {"soft": 1, "gentle": 2, "standard": 3, "harsh": 4, "brutal": 5}
+DEFAULT_CEILING = 3
+# Steepness of the falloff toward the ceiling. Higher means more often at the top.
+BAND_FALLOFF = 1.5
 # Public multiplies the readout, never the act. A 3 in an aisle reads as a 5.
 PUBLIC_SCALE = 2
 
@@ -52,9 +54,15 @@ SKIN_BY_RISK = {
     5: "that item off entirely, or stripped right down - only if the cover allows it, and held there",
 }
 
-# Hard ceiling in public, on top of the band. Nobody gets naked in an aisle.
-PUBLIC_SKIN = ("and nothing comes off - one item, opened no further than the {X} clear of the "
-               "fabric, held. No ankles.")
+# Ceiling in public, by band. Nothing comes off, so the bands split by stance and duration.
+PUBLIC_SKIN = {
+    1: "and nothing comes off - the item shifted aside, nothing more",
+    2: "and nothing comes off - the item opened, one quick moment",
+    3: "and nothing comes off - the {X} out over the waistband, one hand, held",
+    4: "and nothing comes off - the waistband to mid-thigh, the {X} out, held",
+    5: "and nothing comes off - the waistband to mid-thigh, turned side on so the {X} and a "
+       "cheek of the arse both read, held for a slow count",
+}
 
 COVER_BEATS = {
     "alone": "no cover needed - take your time",
@@ -159,6 +167,11 @@ ANATOMY_WORDS = ("cock", "balls", "arse", "ass", "chest", "breast", "nipple",
                  "strip", "cage")
 SUSTAINED_WORDS = ("until", "keep going", "work yourself", "hold it there", "edge")
 
+# Attire that reads as bare next to a place. Jeans and a pullover never do.
+MINIMAL_WORDS = ("nude", "naked", "nothing but", "underwear", "boxers", "briefs",
+                 "panties", "thong", "bra", "shorts", "skirt", "kilt")
+NUDE_WORDS = ("nude", "naked", "nothing but")
+
 GEAR_PHYSICS = {
     "cage": "worn on the cock and invisible until whatever is over it moves. Over trousers: fly open, waistband to mid-thigh, underwear with it. Over a thong or nothing: the waistband down or aside is the whole job. A shirt off reveals nothing. It can be lifted off, but then it is an object in your hand and no longer worn - say which.",
     "chastity": "same as a cage - whatever is over it moves, waistband to mid-thigh at most. Shirt is irrelevant to the shot.",
@@ -195,8 +208,14 @@ QUICK_MOVES = [
     "get the {X} out and hold it clear of the fabric",
 ]
 
-# The two waistband moves only - a hem lift and a mid-thigh drop are too much to stack in public.
-QUICK_MOVES_PUBLIC = (0, 3)
+# Public splits the top of the band by stance, not by skin - nothing can come off.
+PUBLIC_MOVES = {
+    4: ["ease the waistband down and bring the {X} out over it",
+        "get the {X} out and hold it clear of the fabric"],
+    5: ["ease the waistband to mid-thigh, bring the {X} out and turn side on so the {X} and a "
+        "cheek of the arse both read",
+        "ease the waistband to mid-thigh, get the {X} out and hold it there for a slow count"],
+}
 
 VOICE = """SHE IS TALKING TO HIM. This is not a brief and not a set of instructions - it is Harley
 giving an order and enjoying it.
@@ -255,6 +274,10 @@ def _sustained(low):
     return any(w in low for w in SUSTAINED_WORDS)
 
 
+def _nude(outfit):
+    return any(w in (outfit or "").lower() for w in NUDE_WORDS)
+
+
 def _distinct_fittings(low, fittings):
     return {f for f in fittings
             if len(f) > 4 and f.lower() not in GENERIC_FITTINGS and f.lower() in low}
@@ -271,9 +294,19 @@ def _noun(subject):
     return "it" if subject == "it" else f"the {subject}"
 
 
+def _roll_band(ceiling):
+    """Anything up to the ceiling. A 5 can still hand back a 2, just not often."""
+    ceiling = max(1, min(5, ceiling))
+    levels = list(range(1, ceiling + 1))
+    if len(levels) == 1:
+        return ceiling
+    weights = [1.0 / (ceiling - level + 1) ** BAND_FALLOFF for level in levels]
+    return random.choices(levels, weights=weights, k=1)[0]
+
+
 def _pick_move(band, state, subject, quick=False, public=False):
     if quick and public and band >= 4:
-        pool_src = [QUICK_MOVES[i] for i in QUICK_MOVES_PUBLIC]
+        pool_src = PUBLIC_MOVES[min(band, 5)]
     elif quick:
         pool_src = QUICK_MOVES
     else:
@@ -415,7 +448,7 @@ PUBLIC = """- They are in public. Nobody here agreed to any of it.
 - The walk comes first. The task only works if they get out of the flow before anything moves - that is the first thing you say.
 - Do not name a fixture you cannot guarantee. "Somewhere quiet", "a dead aisle", "the far corner", "a stairwell" - that level of detail, not a bench.
 - The risk number is higher than the act. Size the body to the BODY BAND, not to the number.
-- They will not be naked here. If the band would take everything, hold it at the waistband.
+- They will not be naked here. Nothing comes off. The band sets how far the waistband goes and how long it stays - a 5 is held, side on, while a 3 is out and away.
 - Never assert that somebody is looking. They are looking at the place - "if anyone looks up"."""
 
 
@@ -441,6 +474,8 @@ def _checks(low, ctx):
     # Public sends them somewhere instead of naming a fixture, so the spot check moves down.
     if ctx["public"]:
         yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS)
+        if ctx["band"] >= 5:
+            yield "no hold at 5", not any(w in low for w in ("held", "hold", "count", "second"))
     elif ctx["rung"] >= 2 and ctx["band"] >= COVER_AT_RISK and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
         yield "no cover named", not named
@@ -467,17 +502,28 @@ def _reconcile(stated, default, location):
 def _travel(outfit, relocating):
     if not relocating:
         return ""
+    if _nude(outfit):
+        return (f"They are nude and going out. They may carry one thing and put it on at the "
+                f"door, or not - say which. Do not dress them.\n")
     return (f"They are in {outfit} and cannot walk out like that. They may pull on ONE minimal "
             f"item for the walk and take it off at the spot - name the item, say it comes off. "
             f"Do not dress them fully.\n")
 
 
-def _underdressed(outfit, location, default):
-    if privacy.exposure_rank(default) < 2:
+def _underdressed(outfit, location, rung, relocating, public):
+    """Bare skin plus having to move through somewhere is the risk. Jeans in a shop is not."""
+    low = (outfit or "").lower()
+    if rung < 2 or not (public or relocating):
         return ""
-    return (f"They are in {outfit} in a {location} - wildly underdressed for it. Say so once, then "
-            f"make the concealment the point: nobody expects this here, so the only way it works "
-            f"is not being spotted.\n")
+    if not (_nude(outfit) or any(w in low for w in MINIMAL_WORDS)
+            or not _has_legwear(outfit)):
+        return ""
+    if _nude(outfit):
+        return (f"They are nude in a {location} and have to move through it. Every step is the "
+                f"exposure - nothing to arrange, nothing to hide behind, nowhere to put a hand "
+                f"that helps. Say so once, then get them moving.\n")
+    return (f"Not dressed for a {location} - bare legs and no cover. The exposure is the walk, "
+            f"not the pose. One clause, then move.\n")
 
 
 def _kink_lines(selected):
@@ -514,7 +560,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
 
     skin_line = f"Move: {chosen}\nSkin cap for band {band}: {SKIN_BY_RISK[band]}"
     if public:
-        skin_line += f"\nPublic ceiling: {PUBLIC_SKIN.format(X=subject)}"
+        skin_line += f"\nPublic ceiling: {PUBLIC_SKIN[band].format(X=subject)}"
 
     if quick:
         phone = "in your hand, out of shot - do not mention it"
@@ -580,7 +626,7 @@ Cover (required): {cover_line}{cover}
 {skin_line}
 Phone: {phone}
 Wearing: {outfit}
-{lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, default)}Gear physics - obey these: {_gear_notes(outfit) or "nothing special"}
+{lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, rung, relocating, public)}Gear physics - obey these: {_gear_notes(outfit) or "nothing special"}
 {anatomy_text}
 DESIRED: {desired_text}
 USE - every one of these must land: {", ".join(selected)}
@@ -645,9 +691,11 @@ async def generate_task_text(state, session, *, voice, model=None):
     quick = rung >= QUICK_AT
     delta = max(0, rung - privacy.exposure_rank(baseline))
 
-    band = INTENSITY_RISK.get(intensity, DEFAULT_RISK)
+    ceiling = INTENSITY_CEILING.get(intensity, DEFAULT_CEILING)
     if no_cover:
-        band = max(1, band - 1)
+        ceiling = max(1, ceiling - 1)
+    # The ceiling is what he asked for; the roll is what he gets. Anything up to it is fair.
+    band = _roll_band(ceiling)
     # The readout is the lie public tells. The band is what the body is written to.
     shown = min(5, band + (PUBLIC_SCALE if public else 0))
 
@@ -693,7 +741,7 @@ async def generate_task_text(state, session, *, voice, model=None):
             failed.append(f"contract: {broke}")
         body, setting = _parse(raw)
         if not failed and body:
-            logger.info(f"task ok on attempt {attempt} at band {band} shown {shown}")
+            logger.info(f"task ok on attempt {attempt} at band {band}/{ceiling} shown {shown}")
             state["task_degraded"] = False
             state["task_failed"] = []
             state["kinks_now"] = selected
@@ -706,7 +754,7 @@ async def generate_task_text(state, session, *, voice, model=None):
         logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
         failures.extend(failed or ["empty body"])
 
-    logger.error(f"task fell back at band {band} shown {shown}: {'; '.join(failures)}")
+    logger.error(f"task fell back at band {band}/{ceiling} shown {shown}: {'; '.join(failures)}")
     state["task_degraded"] = True
     state["task_failed"] = sorted(set(failures))
     return _fallback(band, subject, selected[0] if selected else None, spot, public), shown, delta, rung

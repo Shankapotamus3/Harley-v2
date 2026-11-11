@@ -2,8 +2,8 @@
 """Per-user state, cached and written through to Postgres.
 
 StateView is a dict that persists on assignment. Writes commit immediately so callers
-do not have to remember to save; a failed commit rolls back rather than poisoning the
-session.
+do not have to remember to save; a failed commit rolls back the row and restores the
+dict so the two never diverge.
 """
 
 import os, json, random, logging
@@ -18,7 +18,10 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 logger = logging.getLogger(__name__)
 Base = declarative_base()
 
-MAX_CACHED = int(os.getenv("STATE_CACHE", "500"))
+MAX_CACHED = max(1, int(os.getenv("STATE_CACHE", "500")))
+MAX_HISTORY = 20
+
+_INITED = False
 
 
 class UserState(Base):
@@ -49,6 +52,7 @@ class UserState(Base):
     recent_settings = Column(Text, default=None)
     recent_moves = Column(Text, default=None)
     last_kinks_used = Column(Text, default=None)
+    history = Column(Text, default=None)
     context_alone = Column(Boolean, default=True)
     context_others = Column(String(100), default=None)
     context_privacy = Column(String(20), default=None)
@@ -160,14 +164,27 @@ class LocationConstraint(Base):
 
 
 def _url():
-    url = os.environ["DATABASE_URL"]
+    url = (os.environ.get("DATABASE_URL") or "").strip()
+    if not url:
+        raise SystemExit("DATABASE_URL empty - point it at the Postgres add-on")
     if url.startswith("postgres://"):
         url = url.replace("postgres://", "postgresql://", 1)
+    if not url.startswith(("postgresql://", "postgres://", "sqlite")):
+        raise SystemExit(f"DATABASE_URL is not a database URL: {url.split('@')[-1]}")
     return url
 
 
-engine = create_engine(_url(), pool_pre_ping=True, pool_size=10, max_overflow=20,
-                       pool_recycle=300)
+def _engine_kwargs(url):
+    """SQLite rejects pool_size on a memory database."""
+    if url.startswith("sqlite"):
+        if ":memory:" in url:
+            return {"pool_pre_ping": True}
+        return {"pool_pre_ping": True, "pool_recycle": 300}
+    return {"pool_pre_ping": True, "pool_size": 10, "max_overflow": 20, "pool_recycle": 300}
+
+
+_DB_URL = _url()
+engine = create_engine(_DB_URL, **_engine_kwargs(_DB_URL))
 Session = sessionmaker(bind=engine)
 
 _PERSIST = {
@@ -179,7 +196,7 @@ _PERSIST = {
     "pending": "pending",
     "reward_model": "reward_model", "task_model": "task_model",
     "recent_settings": "recent_settings", "recent_moves": "recent_moves",
-    "last_kinks_used": "last_kinks_used",
+    "last_kinks_used": "last_kinks_used", "history": "history",
     "outfit_detail": "outfit_detail", "current_outfit": "current_outfit",
     "outfit_items": "outfit_items", "gender": "gender",
     "risk_level": "risk_level", "intensity": "intensity", "risk_pre_kids": "risk_pre_kids",
@@ -204,9 +221,34 @@ for _k in ("exposure", "humiliation", "degradation", "bondage", "pain", "service
 del _k
 
 _JSON = {"rooms", "probes", "features", "recent_settings", "recent_moves",
-         "last_kinks_used", "outfit_items", "venue_profile", "asked", "slot_skipped"}
+         "last_kinks_used", "outfit_items", "venue_profile", "asked", "slot_skipped",
+         "history"}
+_JSON_DICT = {"venue_profile", "asked"}
 
 _STATES = OrderedDict()
+
+
+def _load(key, raw):
+    """Decode a persisted field, tolerating whatever is in the column."""
+    if key in _JSON:
+        empty = {} if key in _JSON_DICT else []
+        if raw:
+            try:
+                val = json.loads(raw)
+                if isinstance(val, type(empty)):
+                    return val
+            except (ValueError, TypeError):
+                logger.warning(f"bad json in {key}, resetting")
+        return empty
+    return raw
+
+
+def _encode(key, value):
+    if key in _JSON:
+        if key == "history":
+            value = (value or [])[-MAX_HISTORY:]
+        return json.dumps(value)
+    return value
 
 
 class StateView(dict):
@@ -215,35 +257,45 @@ class StateView(dict):
         self._row = row
         self._session = session
         for key, col in _PERSIST.items():
-            raw = getattr(row, col, None)
-            if key in _JSON:
-                empty = {} if key in ("venue_profile", "asked") else []
-                if raw:
-                    try:
-                        val = json.loads(raw)
-                        super().__setitem__(key, val if isinstance(val, type(empty)) else empty)
-                        continue
-                    except (ValueError, TypeError):
-                        logger.warning(f"bad json in {key}, resetting")
-                super().__setitem__(key, empty)
-            else:
-                super().__setitem__(key, raw)
+            super().__setitem__(key, _load(key, getattr(row, col, None)))
 
     def __setitem__(self, key, value):
+        had, prev = key in self, self.get(key)
         super().__setitem__(key, value)
         col = _PERSIST.get(key)
         if not col:
             return
         try:
-            setattr(self._row, col, json.dumps(value) if key in _JSON else value)
+            setattr(self._row, col, _encode(key, value))
             self._session.commit()
         except Exception as exc:
             logger.warning(f"state write failed for {key}: {exc}")
-            try:
-                self._session.rollback()
-            except Exception:
-                logger.exception(f"rollback failed, dropping state for {self._row.user_id}")
-                drop_state(self._row.user_id)
+            self._revert(key, had, prev)
+
+    def __delitem__(self, key):
+        had, prev = key in self, self.get(key)
+        super().__delitem__(key)
+        col = _PERSIST.get(key)
+        if not col:
+            return
+        try:
+            setattr(self._row, col, None)
+            self._session.commit()
+        except Exception as exc:
+            logger.warning(f"state clear failed for {key}: {exc}")
+            self._revert(key, had, prev)
+
+    def _revert(self, key, had, prev):
+        """Roll the row back and put the dict back the way it was, so they agree."""
+        try:
+            self._session.rollback()
+            if had:
+                super().__setitem__(key, prev)
+            elif key in self:
+                super().__delitem__(key)
+        except Exception:
+            logger.exception(f"rollback failed, dropping state for {self._row.user_id}")
+            drop_state(self._row.user_id)
 
     def update(self, *args, **kwargs):
         for k, v in dict(*args, **kwargs).items():
@@ -257,9 +309,14 @@ class StateView(dict):
             logger.exception("state save failed")
 
     def setdefault(self, key, default=None):
-        if key not in self or self[key] is None:
-            self[key] = default
+        if key in self and self[key] is not None:
+            return self[key]
+        self[key] = default
         return self[key]
+
+    def push(self, key, value, limit):
+        """Append to a persisted list and keep the tail."""
+        self[key] = ((self.get(key) or []) + [value])[-limit:]
 
     @property
     def user_id(self):
@@ -272,35 +329,47 @@ def get_state(user_id):
         _STATES.move_to_end(user_id)
         return view
     session = get_session()
-    row = session.query(UserState).filter_by(user_id=user_id).first()
-    if not row:
-        row = UserState(
-            user_id=user_id, username="",
-            next_task_time=datetime.now(timezone.utc) + timedelta(minutes=random.randint(30, 180)))
-        session.add(row)
-        try:
-            session.commit()
-        except IntegrityError:
-            session.rollback()
-            row = session.query(UserState).filter_by(user_id=user_id).first()
+    try:
+        row = session.query(UserState).filter_by(user_id=user_id).first()
+        if not row:
+            row = UserState(
+                user_id=user_id, username="",
+                next_task_time=datetime.now(timezone.utc)
+                + timedelta(minutes=random.randint(30, 180)))
+            session.add(row)
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                row = session.query(UserState).filter_by(user_id=user_id).first()
+                if row is None:
+                    raise
+    except Exception:
+        session.close()
+        raise
     view = StateView(row, session)
     _STATES[user_id] = view
     while len(_STATES) > MAX_CACHED:
         _, old = _STATES.popitem(last=False)
-        try:
-            old._session.close()
-        except Exception:
-            pass
+        _close(old)
     return view
+
+
+def _close(view):
+    try:
+        view._session.commit()
+    except Exception:
+        pass
+    try:
+        view._session.close()
+    except Exception:
+        logger.warning("could not close evicted session")
 
 
 def drop_state(user_id):
     view = _STATES.pop(user_id, None)
     if view is not None:
-        try:
-            view._session.close()
-        except Exception:
-            pass
+        _close(view)
 
 
 def get_session():
@@ -320,23 +389,28 @@ def session_of(state):
 
 
 def ensure_schema():
+    """Add columns that exist in the model but not in the table. Never drops anything."""
     insp = inspect(engine)
     existing = set(insp.get_table_names())
-    with engine.begin() as conn:
-        for table in Base.metadata.sorted_tables:
-            if table.name not in existing:
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing:
+            continue
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in have:
                 continue
-            have = {c["name"] for c in insp.get_columns(table.name)}
-            for column in table.columns:
-                if column.name in have:
-                    continue
-                ddl = column.type.compile(engine.dialect)
-                logger.warning(f"migrating: {table.name}.{column.name}")
+            ddl = column.type.compile(engine.dialect)
+            logger.warning(f"migrating: {table.name}.{column.name}")
+            with engine.begin() as conn:
                 conn.execute(sqltext(
                     f'ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS "{column.name}" {ddl}'))
 
 
 def init_db():
-    """Create missing tables, then add missing columns. Call once at boot."""
+    """Create missing tables, then add missing columns. Safe to call more than once."""
+    global _INITED
+    if _INITED:
+        return
     Base.metadata.create_all(engine)
     ensure_schema()
+    _INITED = True
