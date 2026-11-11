@@ -1,0 +1,1 @@
+# core/tables/__init__.py

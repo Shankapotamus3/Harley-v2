@@ -1,7 +1,7 @@
 # core/ui.py
 """Data behind the keyboards. No telegram import - harleybot builds the markup."""
 
-from .kinks import KINK_CATEGORIES
+from .tables.kinks import KINK_CATEGORIES
 
 OUTFIT_OPTIONS = {
     "casual": {"name": "Casual", "male_items": ["t-shirt", "jeans", "boxers"],

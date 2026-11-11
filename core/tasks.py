@@ -9,8 +9,9 @@ never guarded.
 import os, re, random, logging
 from datetime import datetime, timezone
 
-from . import contract, kinks, privacy, venue, venue_ai, venice
+from . import contract, privacy, venue, venue_ai, venice
 from .state import LocationConstraint
+from .tables import kinks
 
 logger = logging.getLogger(__name__)
 
