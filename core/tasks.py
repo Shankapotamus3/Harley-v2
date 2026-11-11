@@ -2,7 +2,7 @@
 """Task generation. The brief is fixed; only the model call retries.
 
 Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
-legwear when there is none, no cover named at high risk - not for missing style. The one
+legwear when there is none, no quiet spot in public - not for missing style. The one
 other exception is voice: a task with no Harley in it is the wrong output.
 
 A kink must be physically enacted, not namechecked. Physical kinks get a beat line and force
@@ -10,6 +10,10 @@ a prop; verbal kinks ride in the closing sentence. Each selected kink is checked
 
 Quick tasks use short single-action moves and may name one fitting, not build around one.
 Sustained action (edging, holding a pose) is only allowed once cover is named.
+
+Public is a band up on its own, so the number stays honest about exposure while the body stays
+doable: the skin is capped at one item, the sub is sent somewhere out of the flow they find
+themselves, and no fixture is asserted on their behalf.
 """
 
 import os, re, random, logging
@@ -26,6 +30,7 @@ PROP_CHANCE = float(os.getenv("PROP_CHANCE", "0.10"))
 EXPOSURE_CHANCE = float(os.getenv("EXPOSURE_CHANCE", "0.35"))
 QUICK_AT = 2
 NOT_QUICK_BONUS = 1
+PUBLIC_BONUS = 1
 COVER_AT_RISK = 4
 FALLBACK_OUTFIT = "clothing"
 MAX_ATTEMPTS = 3
@@ -43,6 +48,10 @@ SKIN_BY_RISK = {
     5: "that item off entirely, or stripped right down - only if the cover allows it, and held there",
 }
 
+# In public the risk number runs ahead of what the place allows. This caps the body instead.
+PUBLIC_SKIN = ("one item only, opened no further than the {X} clear of the fabric, held - "
+               "nothing comes off, nothing goes to the ankles")
+
 COVER_BEATS = {
     "alone": "no cover needed - take your time",
     "caught": "keep it low and finish before anyone comes",
@@ -58,6 +67,11 @@ QUICK_COVER = {
 COVER_WORDS = ("behind", "back to", "back against", "out of the", "eyeline", "alcove",
                "partition", "pillar", "column", "shelving", "shelf", "corner", "round the",
                "away from", "side of", "facing the")
+
+# In public the sub finds the spot, so the task only has to send them somewhere - not name it.
+RELOCATE_WORDS = ("quiet", "empty", "out of the way", "out of sight", "corner", "aisle",
+                  "stairwell", "stairs", "fitting room", "back of", "away from", "tucked",
+                  "off to the side", "dead end", "side street", "end of the")
 
 # Fittings too generic to count as building a quick task around one.
 GENERIC_FITTINGS = {"seating", "car park", "concourse", "window", "door", "floor",
@@ -177,6 +191,9 @@ QUICK_MOVES = [
     "get the {X} out and hold it clear of the fabric",
 ]
 
+# The two waistband moves only - mid-thigh and a hem lift are too much to stack in public.
+QUICK_MOVES_PUBLIC = (0, 3)
+
 VOICE = """SHE IS TALKING TO HIM. This is not a brief and not a set of instructions - it is Harley
 giving an order and enjoying it.
 
@@ -250,8 +267,14 @@ def _noun(subject):
     return "it" if subject == "it" else f"the {subject}"
 
 
-def _pick_move(risk, state, subject, quick=False):
-    pool_all = [m.format(X=subject) for m in (QUICK_MOVES if quick else MOVES[risk])]
+def _pick_move(risk, state, subject, quick=False, public=False):
+    if quick and public and risk >= 4:
+        pool_src = [QUICK_MOVES[i] for i in QUICK_MOVES_PUBLIC]
+    elif quick:
+        pool_src = QUICK_MOVES
+    else:
+        pool_src = MOVES[risk]
+    pool_all = [m.format(X=subject) for m in pool_src]
     recent = state.get("recent_moves") or []
     pool = [m for m in pool_all if m not in recent]
     return random.choice(pool or pool_all)
@@ -281,9 +304,14 @@ def _beat_for(kink, risk):
     return DEFAULT_BEAT[risk]
 
 
-def _fallback(risk, subject, kink, spot):
-    return FALLBACKS[risk].format(X=_noun(subject), beat=_beat_for(kink, risk),
-                                  cover=spot or "something")
+def _fallback(risk, subject, kink, spot, public=False):
+    """Built from the brief, not a fixed table. In public the walk comes first."""
+    if public:
+        spot = "somewhere quiet"
+    text = FALLBACKS[risk].format(X=_noun(subject), beat=_beat_for(kink, risk), cover=spot)
+    if public:
+        text = f"Get somewhere quiet first, then: {text[0].lower()}{text[1:]}"
+    return text
 
 
 def _tidy(text):
@@ -379,6 +407,13 @@ FULL = """- Build the set piece around the Move line. The Move is the body actio
 - Assume a place like this has the fittings its kind normally has.
 - If they do not have the room or the thing, they will say so and you rewrite."""
 
+PUBLIC = """- They are in public. Nobody here agreed to any of it.
+- The walk comes first. The task only works if they get out of the flow before anything moves - that is the first thing you say.
+- Do not name a fixture you cannot guarantee. "Somewhere quiet", "a dead aisle", "the far corner", "a stairwell" - that level of detail, not a bench.
+- The risk number is higher than the place allows. The body stays doable: one item, one hand, nothing to the ankles.
+- They will not be naked here. If the Move would take everything, hold it at the waistband.
+- Never assert that somebody is looking. They are looking at the place - "if anyone looks up"."""
+
 
 def _checks(low, ctx):
     """Yield (name, failed) for every post-condition."""
@@ -399,14 +434,18 @@ def _checks(low, ctx):
             yield f"kink '{kink}' not expressed", not any(w in low for w in words)
     if ctx["risk"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
-    if ctx["rung"] >= 2 and ctx["risk"] >= COVER_AT_RISK and not ctx["no_cover"]:
+    # Public sends them somewhere instead of naming a fixture, so the spot check moves down.
+    if ctx["public"]:
+        yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS)
+    elif ctx["rung"] >= 2 and ctx["risk"] >= COVER_AT_RISK and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
         yield "no cover named", not named
     if ctx["quick"]:
         yield "phone propped in quick", any(w in low for w in PROP_WORDS)
-        yield "two fittings in quick", len(_distinct_fittings(low, ctx["fittings"])) > 1
+        if not ctx["public"]:
+            yield "two fittings in quick", len(_distinct_fittings(low, ctx["fittings"])) > 1
         yield "mirror added in quick", any(w in low for w in ("mirror", "glass")) and not ctx["mirror"]
-        if ctx["rung"] >= 2 and _sustained(low) and not any(w in low for w in COVER_WORDS):
+        if _sustained(low) and not any(w in low for w in COVER_WORDS + RELOCATE_WORDS):
             yield "sustained with no cover", True
 
 
@@ -450,12 +489,13 @@ def _kink_lines(selected):
 
 def _prompt(state, prof, outfit, gender, location, others, baseline, stated, default,
             rung, risk, quick, move, selected, forbidden, who, spot, no_cover,
-            chosen, blocker_text):
+            chosen, subject, blocker_text):
     level = privacy.EXPOSURE_LADDER[rung]
     body_parts, note = GENDER_GUIDELINES.get(gender, GENDER_GUIDELINES["nonbinary"])
     legwear = _has_legwear(outfit)
     relocating = _relocates(move) or _relocates(chosen)
     kink_lines = _kink_lines(selected)
+    public = others == "public"
 
     present = privacy.PRIVACY_DESC[baseline]
     if others == "kids":
@@ -463,8 +503,10 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
 
     needs_prop = (not quick) and (random.random() < PROP_CHANCE or any(
         k in KINK_BEAT for k in selected))
-    must_cover = (rung >= 2 and risk >= COVER_AT_RISK and not no_cover)
+    must_cover = (rung >= 2 and risk >= COVER_AT_RISK and not no_cover and not public)
     cover_line = f"MUST APPEAR IN THE TASK - get behind {spot}. " if must_cover else ""
+    if public and not no_cover:
+        cover_line = "MUST APPEAR IN THE TASK - the walk to somewhere quiet comes first. "
 
     if quick:
         skin_line = f"Move: {chosen}"
@@ -488,6 +530,13 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         setting_prompt = "SETTING: <the setting, 2-5 words>"
         order = ("1. Pick one fitting inside this place that the Move can be done against.\n"
                  "2. Avoid anything blocked.\n3. Write the set piece around the Move.")
+
+    if public:
+        skin_line = f"Move: {chosen}\nPublic cap for risk {risk}: {PUBLIC_SKIN.format(X=subject)}"
+        order = ("1. Send them somewhere out of the flow first - the kind of spot, not a "
+                 "fixture. They find it.\n2. Then the Move. Nothing happens before the walk.")
+        setting_prompt = "SETTING: <the kind of quiet spot they would find here, 2-4 words>"
+        branch = branch + "\n" + PUBLIC
 
     move_line = (f"{move} - you are now {level} ({privacy.PRIVACY_DESC[level].lower()})"
                  if move else "stays where it is")
@@ -553,11 +602,14 @@ async def generate_task_text(state, session, *, voice, model=None):
     location = state.get("location") or "Unknown"
     others = state.get("context_others") or "alone"
     intensity = state.get("intensity") or "standard"
+    public = others == "public"
 
     prof = await venue_ai.profile(state, location)
     default = privacy.default_for(state, vk, prof)
     spot = (state.get("hide_spot") or "").strip() or random.choice(
         prof.get("cover") or ["the doorway"])
+    if public:
+        spot = (state.get("hide_spot") or "").strip() or "somewhere quiet"
 
     blockers = session.query(LocationConstraint).filter(
         LocationConstraint.user_id == state.user_id,
@@ -583,6 +635,10 @@ async def generate_task_text(state, session, *, voice, model=None):
     risk = rung + 1 + INTENSITY_SHIFT.get(intensity, 0)
     if not quick:
         risk += NOT_QUICK_BONUS
+    # Public is a band up on its own - a 3 done elsewhere is a 5 here. So in public the dial
+    # only ever goes down; standard already pins it and harsh and brutal have nothing to add.
+    if public:
+        risk += PUBLIC_BONUS
     if no_cover:
         risk -= 1
     risk = max(1, min(5, risk))
@@ -596,21 +652,21 @@ async def generate_task_text(state, session, *, voice, model=None):
         logger.warning("no kinks available at all - serving fallback")
         state["task_degraded"] = True
         state["task_failed"] = ["no kinks set to okay or yes"]
-        return _fallback(risk, subject, None, spot), risk, delta, rung
+        return _fallback(risk, subject, None, spot, public), risk, delta, rung
 
     selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [])
-    chosen = _pick_move(risk, state, subject, quick)
+    chosen = _pick_move(risk, state, subject, quick, public)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
                      default, rung, risk, quick, move, selected, forbidden, who, spot,
-                     no_cover, chosen, blocker_text)
+                     no_cover, chosen, subject, blocker_text)
 
     ctx = {"forbidden": forbidden, "gender": gender, "caged": "cage" in outfit.lower(),
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "risk": risk, "selected": selected, "quick": quick, "mirror": _names_mirror(chosen),
            "fittings": prof.get("fittings") or [], "rung": rung, "no_cover": no_cover,
-           "spot": spot}
+           "spot": spot, "public": public}
 
     failures = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -644,4 +700,4 @@ async def generate_task_text(state, session, *, voice, model=None):
     logger.error(f"task fell back at risk {risk}: {'; '.join(failures)}")
     state["task_degraded"] = True
     state["task_failed"] = sorted(set(failures))
-    return _fallback(risk, subject, selected[0] if selected else None, spot), risk, delta, rung
+    return _fallback(risk, subject, selected[0] if selected else None, spot, public), risk, delta, rung

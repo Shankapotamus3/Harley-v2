@@ -143,6 +143,18 @@ def _intensity(state):
     return state.get("intensity") or ui.DEFAULT_INTENSITY
 
 
+def _is_public(state):
+    return (state.get("context_others") or "") == "public"
+
+
+def _intensity_note(state):
+    """Public is a band up on its own, so the dial only works one way there."""
+    if _is_public(state):
+        return ("You're out in public, so it's already a band up - standard is the top here. "
+                "Soft is the only thing that pulls it back, and it still won't get you below a 3.")
+    return "Risk comes from the place. Intensity shifts it."
+
+
 def _privacy_for_present(kind, location):
     """Company only risks interruption where nobody else is. Elsewhere it is exposure."""
     if kind == "company":
@@ -252,7 +264,10 @@ def _chat_context(state):
     if worn and worn != tk.FALLBACK_OUTFIT:
         bits.append(f"They are wearing: {worn}")
     if state.get("intensity"):
-        bits.append(f"Intensity: {ui.INTENSITY_LABEL.get(state['intensity'], state['intensity'])}")
+        label = ui.INTENSITY_LABEL.get(state["intensity"], state["intensity"])
+        if _is_public(state):
+            label += " (public - already a band up, so standard is the top)"
+        bits.append(f"Intensity: {label}")
     return "\n".join(bits)
 
 
@@ -616,8 +631,9 @@ async def present_callback(update, context):
     state["context_alone"] = (kind == "alone")
     state["privacy"] = _privacy_for_present(kind, location)
     state["pending"] = None
+    note = " - standard is the top out here." if kind == "public" else "."
     await q.edit_message_text(
-        f"{ui.PRESENT_OPTIONS[kind]} - cover: {privacy.PRIVACY_LABELS[state['privacy']]}.\n\n"
+        f"{ui.PRESENT_OPTIONS[kind]} - cover: {privacy.PRIVACY_LABELS[state['privacy']]}{note}\n\n"
         f"{location}\n\n/task when ready.",
         reply_markup=InlineKeyboardMarkup(
             [[InlineKeyboardButton("Clear", callback_data="loc_clear")]]))
@@ -631,7 +647,7 @@ async def intensity_cmd(update, context):
                       for i, (_, label, desc, _) in enumerate(ui.INTENSITY_LEVELS, start=1))
     await update.effective_message.reply_text(
         f"How hard should these be? (currently {ui.INTENSITY_LABEL[current]})\n\n{lines}\n\n"
-        f"Risk comes from the place. Intensity shifts it.",
+        f"{_intensity_note(state)}",
         reply_markup=intensity_keyboard(current))
 
 
@@ -642,9 +658,11 @@ async def intensity_callback(update, context):
     if key not in ui.INTENSITY_SHIFT:
         await q.edit_message_text("Unknown.")
         return
-    st.get_state(update.effective_user.id)["intensity"] = key
+    state = st.get_state(update.effective_user.id)
+    state["intensity"] = key
     await q.edit_message_text(
-        f"Intensity: {ui.INTENSITY_LABEL[key]}.\n{ui.INTENSITY_DESC[key]}",
+        f"Intensity: {ui.INTENSITY_LABEL[key]}.\n{ui.INTENSITY_DESC[key]}\n\n"
+        f"{_intensity_note(state)}",
         reply_markup=intensity_keyboard(key))
 
 

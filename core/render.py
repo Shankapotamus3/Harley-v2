@@ -1,4 +1,6 @@
 # core/render.py
+"""Image generation, gating and post-processing."""
+
 import os, io, base64, logging, asyncio
 import requests
 from io import BytesIO
@@ -14,6 +16,13 @@ MEASURE_EDGE = 1024
 VISION_EDGE = 768
 MAX_SIDE = int(os.environ.get("IMAGE_MAX_SIDE", "1920"))
 SHARPEN = os.environ.get("IMAGE_SHARPEN", "1") == "1"
+# Base64 in a JSON body gets big fast, and Telegram caps a document at 50 MB.
+MAX_UPSCALE_BYTES = int(os.environ.get("IMAGE_UPSCALE_MAX_BYTES", str(6_000_000)))
+MAX_SEND_BYTES = int(os.environ.get("IMAGE_MAX_SEND_BYTES", str(45_000_000)))
+
+RENDER_ATTEMPTS = max(1, min(16, RENDER_ATTEMPTS))
+MAX_SIDE = max(512, min(4096, MAX_SIDE))
+SHARPNESS_FLOOR = max(0.0, SHARPNESS_FLOOR)
 
 MODEL_MIN_SHARPNESS = {
     "lustify-v8": float(os.environ.get("LUSTIFY_MIN_SHARPNESS", "120")),
@@ -22,6 +31,10 @@ MODEL_MIN_SHARPNESS = {
     "z-image-turbo": float(os.environ.get("ZIMAGE_MIN_SHARPNESS", "250")),
     "nano-banana-pro": float(os.environ.get("NANO_MIN_SHARPNESS", "250")),
 }
+
+# Bytes per pixel varies wildly by container. PNG is lossless and reads as fat at the same
+# quality, so a single threshold would flag every PNG and clear every WebP.
+_MUSH_FACTOR = {"jpg": 1.0, "webp": 0.7, "png": 3.0, "bin": 1.0}
 
 
 def sniff_ext(b):
@@ -70,9 +83,13 @@ def mushy(raw):
     try:
         with Image.open(BytesIO(raw)) as im:
             px = im.width * im.height
+            fmt = (im.format or "").lower()
     except Exception:
         return False
-    return px > 0 and (len(raw) / px) < MUSH_BYTES_PER_PX
+    if px <= 0:
+        return False
+    factor = _MUSH_FACTOR.get("jpg" if fmt == "jpeg" else fmt, 1.0)
+    return (len(raw) / px) < MUSH_BYTES_PER_PX * factor
 
 
 def vision_thumb(raw):
@@ -85,6 +102,20 @@ def vision_thumb(raw):
         img = img.resize((max(1, round(w * s)), max(1, round(h * s))), Image.LANCZOS)
     buf = BytesIO()
     img.save(buf, format="JPEG", quality=88)
+    return buf.getvalue()
+
+
+def _reencode(raw, quality=90, max_side=MAX_SIDE):
+    """JPEG copy at a bounded size, or None if it will not decode."""
+    try:
+        img = Image.open(BytesIO(raw))
+        img.load()
+        img = img.convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+    img.thumbnail((max_side, max_side), Image.LANCZOS)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
     return buf.getvalue()
 
 
@@ -112,10 +143,16 @@ async def upscale(raw):
         scale = 2
     if scale <= 0:
         return raw
+    payload_raw = raw
+    if len(payload_raw) > MAX_UPSCALE_BYTES:
+        payload_raw = _reencode(payload_raw, 90) or payload_raw
+        if len(payload_raw) > MAX_UPSCALE_BYTES:
+            logger.warning(f"upscale payload {len(payload_raw)} still large, keeping raw")
+            return raw
     try:
         r = await asyncio.to_thread(
             requests.post, f"{venice.API}/image/upscale", headers=venice.headers(),
-            json={"image": base64.b64encode(raw).decode("ascii"), "scale": scale,
+            json={"image": base64.b64encode(payload_raw).decode("ascii"), "scale": scale,
                   "creativity": float(os.environ.get("IMAGE_UPSCALE_CREATIVITY", "0.18"))},
             timeout=180)
         if r.status_code != 200:
@@ -159,21 +196,40 @@ async def render_batch(spec, build, count):
 
 
 async def render_best(spec, build):
-    """Best of a batch, one extra batch if everything lands under the floor."""
+    """Best of a batch. A second batch runs whenever the first cannot clear the floor."""
     floor = MODEL_MIN_SHARPNESS.get(spec["model"], SHARPNESS_FLOOR)
+    fallback = None      # clean but under the floor
+    gated = None         # failed a hard gate, still has bytes
     for attempt in (1, 2):
         batch = await render_batch(spec, build, RENDER_ATTEMPTS)
         clean = [row for row in batch if row[2] is None and row[1]]
         passing = [row for row in clean if row[0] >= floor]
         if passing:
-            score, png, _ = passing[0]
-            logger.info(f"attempt {attempt}: best {score:.1f} of {len(batch)}")
-            return png
-        if clean:
-            score, png, _ = clean[0]
-            logger.info(f"attempt {attempt}: nothing over floor, keeping {score:.1f}")
-            return png
-        logger.warning(f"attempt {attempt}: nothing usable")
+            score, raw, _ = passing[0]
+            logger.info(f"attempt {attempt}: best {score:.1f} over floor {floor:.0f} of {len(batch)}")
+            return finalize_png(raw) or raw
+        best = clean[0] if clean else None
+        if best and (fallback is None or best[0] > fallback[0]):
+            fallback = best
+        if not best:
+            worst = [row for row in batch if row[1]]
+            if worst and (gated is None or worst[0][0] > gated[0]):
+                gated = worst[0]
+        if attempt == 1:
+            logger.info(f"attempt 1: best {(best[0] if best else 0.0):.1f} under floor "
+                        f"{floor:.0f} - second batch")
+            continue
+        logger.warning(f"attempt 2: still nothing over floor "
+                       f"(best {(best[0] if best else 0.0):.1f})")
+
+    if fallback:
+        score, raw, _ = fallback
+        logger.warning(f"serving under-floor render at {score:.1f}")
+        return finalize_png(raw) or raw
+    if gated:
+        score, raw, reason = gated
+        logger.warning(f"serving gated render ({reason})")
+        return finalize_png(raw) or raw
     raise RuntimeError("render failed")
 
 
@@ -200,6 +256,9 @@ async def debug_send(bot, png, *, label, chat_id=None, upscale_pass=False, gate=
         if upscale_pass:
             payload = await upscale(png)
             lines.append(f"upscaled bytes: {len(payload)}")
+        if len(payload) > MAX_SEND_BYTES:
+            payload = _reencode(payload, 92) or payload
+            lines.append(f"recompressed bytes: {len(payload)}")
         await bot.send_document(chat_id=chat_id, document=payload,
                                 filename=f"{label}_{int(__import__('time').time())}.png",
                                 caption="\n".join(lines)[:1024],
