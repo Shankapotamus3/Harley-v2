@@ -2,11 +2,14 @@
 """Task generation. The brief is fixed; only the model call retries.
 
 Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
-legwear when there is none - not for missing style. Cover is offered from the profile and
-never guarded. The one exception is voice: a task with no Harley in it is the wrong output.
+legwear when there is none, no cover named at high risk - not for missing style. The one
+other exception is voice: a task with no Harley in it is the wrong output.
 
 A kink must be physically enacted, not namechecked. Physical kinks get a beat line and force
 a prop; verbal kinks ride in the closing sentence. Each selected kink is checked separately.
+
+Quick tasks use short single-action moves. Sustained action (edging, holding a pose) is only
+allowed once cover is named.
 """
 
 import os, re, random, logging
@@ -22,11 +25,15 @@ logger = logging.getLogger(__name__)
 PROP_CHANCE = float(os.getenv("PROP_CHANCE", "0.10"))
 EXPOSURE_CHANCE = float(os.getenv("EXPOSURE_CHANCE", "0.35"))
 QUICK_AT = 2
+NOT_QUICK_BONUS = 1
+COVER_AT_RISK = 4
 FALLBACK_OUTFIT = "clothing"
 MAX_ATTEMPTS = 3
 RECENT_KINKS = 12
 SOFT_INTENSITY = ("soft", "gentle")
 MAX_KINKS = 2
+
+DEGRADED_NOTE = "\n\n(Safe one - the writer choked. Ask for another if you want it fresh.)"
 
 RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
 
@@ -35,7 +42,7 @@ SKIN_BY_RISK = {
     2: "the item over the subject opened, one quick moment",
     3: "the item over the subject opened properly and pulled clear - hem up, or waistband down past the hip",
     4: "as above, and taken far enough that there is nothing in the way of the shot",
-    5: "that item off entirely, or stripped right down - only if the cover allows it",
+    5: "that item off entirely, or stripped right down - only if the cover allows it, and held there",
 }
 
 COVER_BEATS = {
@@ -50,6 +57,11 @@ QUICK_COVER = {
     "watched": "put your back to the flow with {spot} behind you. Unnoticed beats seen and accepted",
 }
 
+# Anything that would be between him and the room. Used only to check, never to prompt.
+COVER_WORDS = ("behind", "back to", "back against", "out of the", "eyeline", "alcove",
+               "partition", "pillar", "column", "shelving", "shelf", "corner", "round the",
+               "away from", "side of", "facing the")
+
 GENDER_GUIDELINES = {
     "male": (["flat chest", "abs", "cock", "balls", "ass"],
              "male - say chest, never breasts, and never cunt or pussy"),
@@ -60,8 +72,6 @@ GENDER_GUIDELINES = {
 
 PET_NAMES = ("puddin", "doll", "sweetheart", "babe", "darling", "pet", "baby")
 
-# How a kink becomes something the body does. Verbal kinks have no entry - they ride in the
-# closing line instead. Anything with a beat needs an object, so a prop is forced.
 KINK_BEAT = {
     "temperature": "ice held against the skin, or a cold surface pressed to it",
     "marking": "something written on the skin with a marker, still legible",
@@ -79,7 +89,6 @@ KINK_BEAT = {
     "service": "something fetched and held for her",
 }
 
-# Verbal kinks - carried by what is said, not by what moves.
 KINK_VERBAL = {
     "exposure": "a line about being seen",
     "exhibitionism": "a line about who could walk in",
@@ -91,13 +100,20 @@ KINK_VERBAL = {
     "pain": "a line about the sting",
 }
 
-# Written for a male in a shirt. Last resort only, not outfit-accurate.
 FALLBACKS = {
-    1: "Up with the shirt, puddin' - hold it under your chest so the underside shows, hip cocked, and tell me what you want done to you.",
-    2: "Ease that waistband down and hold it, doll - and describe the one thing you'd beg for.",
-    3: "Get it out and hold it clear, sweetheart - and say out loud what you'd let someone do to it.",
-    4: "Out and held, turned enough to read - and name the thing you'd let them do without asking, babe.",
-    5: "Everything out, held up to the lens, and a line about what you'd do if someone walked in. Go on, doll.",
+    1: "Lift the hem and hold it, puddin' - {beat}. Photo wants the {X} in frame and nothing in the way.",
+    2: "Ease that waistband down and hold it, doll - {beat}. Photo wants the {X} and how far it's gone.",
+    3: "Get it out and hold it clear, sweetheart - {beat}. Photo wants the {X} and the skin either side.",
+    4: "Out and held, turned enough to read, babe - {beat}. Photo wants the {X} and the bare arse behind it.",
+    5: "Everything out, held up to the lens, doll - {beat}. Photo wants the {X}, all of it, and nothing hiding it.",
+}
+
+DEFAULT_BEAT = {
+    1: "and say what you want done to you",
+    2: "and tell me the one thing you'd beg for",
+    3: "and say what you'd let someone do to it",
+    4: "and name the thing you'd let them do without asking",
+    5: "and a line about what you'd do if someone walked in",
 }
 
 BODY_LABELS = ("TASK:", "SETTING:", "EXPOSURE:", "PEOPLE:", "CONTEXT:", "COVER:",
@@ -119,6 +135,7 @@ ANATOMY_WORDS = ("cock", "balls", "arse", "ass", "chest", "breast", "nipple",
 QUIET_WORDS = ("nobody", "no one", "deserted", "empty", "empties")
 PHONE_WORDS = ("phone", "camera")
 MIRROR_WORDS = ("mirror", "glass", "reflection")
+SUSTAINED_WORDS = ("until", "keep going", "work yourself", "hold it there", "edge")
 
 GEAR_PHYSICS = {
     "cage": "worn on the cock and invisible until whatever is over it moves. Over trousers: fly open, waistband to mid-thigh, underwear with it. Over a thong or nothing: the waistband down or aside is the whole job. A shirt off reveals nothing. It can be lifted off, but then it is an object in your hand and no longer worn - say which.",
@@ -148,6 +165,14 @@ MOVES = {
         "lift the hem over a nipple, ease the waistband to mid-thigh, and hold both",
         "everything out, working yourself with the other hand, held at the edge"],
 }
+
+# Single-action moves for quick tasks. No stacking, no second clause.
+QUICK_MOVES = [
+    "ease the waistband down and bring the {X} out over it",
+    "lift the hem to just under the nipple and hold it",
+    "ease the waistband to mid-thigh and get the {X} out",
+    "get the {X} out and hold it clear of the fabric",
+]
 
 VOICE = """SHE IS TALKING TO HIM. This is not a brief and not a set of instructions - it is Harley
 giving an order and enjoying it.
@@ -197,6 +222,10 @@ def _names_mirror(move):
     return bool(move) and any(w in move.lower() for w in MIRROR_WORDS)
 
 
+def _sustained(low):
+    return any(w in low for w in SUSTAINED_WORDS)
+
+
 def subject_noun(state, outfit):
     low = (outfit or "").lower()
     if "cage" in low or "chastity" in low:
@@ -204,8 +233,12 @@ def subject_noun(state, outfit):
     return {"male": "cock", "trans": "cock", "female": "pussy"}.get(state.get("gender"), "it")
 
 
-def _pick_move(risk, state, subject):
-    pool_all = [m.format(X=subject) for m in MOVES[risk]]
+def _noun(subject):
+    return "it" if subject == "it" else f"the {subject}"
+
+
+def _pick_move(risk, state, subject, quick=False):
+    pool_all = [m.format(X=subject) for m in (QUICK_MOVES if quick else MOVES[risk])]
     recent = state.get("recent_moves") or []
     pool = [m for m in pool_all if m not in recent]
     return random.choice(pool or pool_all)
@@ -225,6 +258,19 @@ def _select_kinks(yes, okay, recent=()):
             break
         selected.append(random.choice(avail))
     return selected
+
+
+def _beat_for(kink, risk):
+    if kink:
+        beat = KINK_BEAT.get(kink) or KINK_VERBAL.get(kink)
+        if beat:
+            return beat
+    return DEFAULT_BEAT[risk]
+
+
+def _fallback(risk, subject, kink):
+    """Assembled from the brief so it still carries the anatomy and a kink."""
+    return FALLBACKS[risk].format(X=_noun(subject), beat=_beat_for(kink, risk))
 
 
 def _tidy(text):
@@ -302,13 +348,17 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - Write prose only. No headings, no labels, no bold.
 - Say "the photo", never "photos".
 - The pet name and the aside are part of the task, not decoration. Neither counts toward the sentence limit.
-- Do not put the voice in the way of the action. The order comes first, the flourish around it."""
+- Do not put the voice in the way of the action. The order comes first, the flourish around it.
+- Sustained action - working yourself, holding a pose, waiting - costs time. Above "caught", only use it once the cover is named and there is a way out if someone comes.
+- At "watched", people are looking at the room, not at him. Say "if anyone looks up", never "someone is watching you".
+- Risk 5 means one garment, one action, held. Not two garments and not a sustained one."""
 
 QUICK = """- This is a quick reveal, not a staged scene. Do not name a fixture of the place.
 - Three sentences, not four - the aside rides along inside one of them.
 - One hand, phone low and close. No props, no surfaces, nothing to balance on.
-- One item may come off, not a full strip.
-- Count the verbs. More than two actions means cut one."""
+- One item may come off, not a full strip. Ankles are for a quiet place; mid-thigh when anyone is about.
+- Count the verbs. More than two actions means cut one.
+- "Until you're at the edge" is the single biggest cost here. Use it only if the cover is named first."""
 
 FULL = """- Build the set piece around the Move line. The Move is the body action; the setting is only where it happens.
 - You have the run of the place for the setting. Name one fitting the Move can be done against.
@@ -329,17 +379,22 @@ def _checks(low, ctx):
         yield "legwear named", any(w in low for w in LEGWEAR_TELLS)
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH)
     yield "no voice", not any(w in low for w in PET_NAMES)
-    # Every selected kink must land, not just one of them.
     for kink in ctx["selected"]:
         words = kinks.KINK_TELLS.get(kink, ())
         if words:
             yield f"kink '{kink}' not expressed", not any(w in low for w in words)
     if ctx["risk"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
+    # Cover is a fact, not a style choice, once the risk is high and people are about.
+    if ctx["rung"] >= 2 and ctx["risk"] >= COVER_AT_RISK and not ctx["no_cover"]:
+        named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
+        yield "no cover named", not named
     if ctx["quick"]:
         yield "phone written in", any(w in low for w in PHONE_WORDS)
         yield "fixture in quick", any(f.lower() in low for f in ctx["fittings"] if len(f) > 4)
         yield "mirror added in quick", any(w in low for w in MIRROR_WORDS) and not ctx["mirror"]
+        if ctx["rung"] >= 2 and _sustained(low) and not any(w in low for w in COVER_WORDS):
+            yield "sustained with no cover", True
     if ctx["rung"] >= 2:
         yield "called quiet", any(w in low for w in QUIET_WORDS)
 
@@ -372,7 +427,6 @@ def _underdressed(outfit, location, default):
 
 
 def _kink_lines(selected):
-    """A beat the body performs, and a line for anything verbal. Both are optional."""
     beats = [KINK_BEAT[k] for k in selected if k in KINK_BEAT]
     verbal = [KINK_VERBAL[k] for k in selected if k in KINK_VERBAL]
     out = []
@@ -515,7 +569,7 @@ async def generate_task_text(state, session, *, voice, model=None):
     delta = max(0, rung - privacy.exposure_rank(baseline))
     risk = rung + 1 + INTENSITY_SHIFT.get(intensity, 0)
     if not quick:
-        risk += 2
+        risk += NOT_QUICK_BONUS
     if no_cover:
         risk -= 1
     risk = max(1, min(5, risk))
@@ -523,12 +577,14 @@ async def generate_task_text(state, session, *, voice, model=None):
     yes = [k for k in kinks.KINK_CATEGORIES if state.get(f"kink_{k}") == "yes"]
     okay = [k for k in kinks.KINK_CATEGORIES if (state.get(f"kink_{k}") or "okay") == "okay"]
     forbidden = [k for k in kinks.KINK_CATEGORIES if state.get(f"kink_{k}") == "no"]
+    subject = subject_noun(state, outfit)
+
     if not yes and not okay:
-        return FALLBACKS[risk], risk, delta, rung
+        state["task_degraded"] = True
+        return _fallback(risk, subject, None), risk, delta, rung
 
     selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [])
-    subject = subject_noun(state, outfit)
-    chosen = _pick_move(risk, state, subject)
+    chosen = _pick_move(risk, state, subject, quick)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
@@ -538,7 +594,8 @@ async def generate_task_text(state, session, *, voice, model=None):
     ctx = {"forbidden": forbidden, "gender": gender, "caged": "cage" in outfit.lower(),
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "risk": risk, "selected": selected, "quick": quick, "mirror": _names_mirror(chosen),
-           "fittings": prof.get("fittings") or [], "rung": rung}
+           "fittings": prof.get("fittings") or [], "rung": rung, "no_cover": no_cover,
+           "spot": spot}
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         raw = await venice.chat([{"role": "user", "content": prompt}], voice,
@@ -555,6 +612,7 @@ async def generate_task_text(state, session, *, voice, model=None):
         body, setting = _parse(raw)
         if not failed and body:
             logger.info(f"task ok on attempt {attempt} at risk {risk}")
+            state["task_degraded"] = False
             state["kinks_now"] = selected
             state["last_kinks_used"] = ((state.get("last_kinks_used") or [])
                                         + selected)[-RECENT_KINKS:]
@@ -565,4 +623,5 @@ async def generate_task_text(state, session, *, voice, model=None):
         logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
 
     logger.error(f"task fell back at risk {risk} after {MAX_ATTEMPTS} attempts")
-    return FALLBACKS[risk], risk, delta, rung
+    state["task_degraded"] = True
+    return _fallback(risk, subject, selected[0] if selected else None), risk, delta, rung

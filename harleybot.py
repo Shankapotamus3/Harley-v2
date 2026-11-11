@@ -894,6 +894,8 @@ async def _make_task(state, session):
     except Exception as exc:
         logger.exception("task generation failed")
         return None, f"{type(exc).__name__}: {exc}"
+    if state.get("task_degraded"):
+        text = text + tk.DEGRADED_NOTE
     now = datetime.now(timezone.utc)
     task = st.Task(user_id=state.user_id, task_text=text, risk_level=risk, created_at=now,
                    exposure=delta, exposure_label=privacy.EXPOSURE_LADDER[rung],
