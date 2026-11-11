@@ -1,0 +1,482 @@
+# core/tasks.py
+"""Task generation. The brief is fixed; only the model call retries.
+
+Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
+legwear when there is none - not for missing style. Cover is offered from the profile and
+never guarded.
+"""
+
+import os, re, random, logging
+from datetime import datetime, timezone
+
+from . import contract, kinks, privacy, venue, venue_ai, venice
+from .state import LocationConstraint
+
+logger = logging.getLogger(__name__)
+
+PROP_CHANCE = float(os.getenv("PROP_CHANCE", "0.10"))
+EXPOSURE_CHANCE = float(os.getenv("EXPOSURE_CHANCE", "0.35"))
+QUICK_AT = 2
+FALLBACK_OUTFIT = "clothing"
+MAX_ATTEMPTS = 3
+
+RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
+INTENSITY_SHIFT = {"gentle": -2, "standard": 0, "harsh": 1}
+
+SKIN_BY_RISK = {
+    1: "the item over the subject shifted aside, nothing off",
+    2: "the item over the subject opened, one quick moment",
+    3: "the item over the subject opened properly and pulled clear - hem up, or waistband down past the hip",
+    4: "as above, and taken far enough that there is nothing in the way of the shot",
+    5: "that item off entirely, or stripped right down - only if the cover allows it",
+}
+
+COVER_BEATS = {
+    "alone": "no cover needed - take your time",
+    "caught": "keep it low and finish before anyone comes",
+    "about": "people are around and not looking - get behind {spot}",
+    "watched": "people are looking - get out of the eyeline, behind {spot}",
+}
+
+QUICK_COVER = {
+    "about": "get out of the flow - {spot}",
+    "watched": "put your back to the flow with {spot} behind you. Unnoticed beats seen and accepted",
+}
+
+GENDER_GUIDELINES = {
+    "male": (["flat chest", "abs", "cock", "balls", "ass"],
+             "male - say chest, never breasts, and never cunt or pussy"),
+    "female": (["cleavage", "breasts", "nipples", "pussy", "ass"], "female - no cock"),
+    "trans": (["chest", "breasts", "cock", "pussy", "ass"], "breasts and cock both present"),
+    "nonbinary": (["chest", "breasts", "genitals", "ass"], ""),
+}
+
+# Written for a male in a shirt. Last resort only, not outfit-accurate.
+FALLBACKS = {
+    1: "Lift your shirt and hold it under your chest so the underside shows, hip cocked, and say what you want done to you",
+    2: "Ease the waistband down and hold it there, and describe the one thing you'd beg for",
+    3: "Get it out and hold it clear, and say out loud what you'd let someone do to it",
+    4: "Out and held, turned enough to read, and name the thing you'd let them do without asking",
+    5: "Everything out and held up to the lens, and a line about what you'd do if someone walked in",
+}
+
+BODY_LABELS = ("TASK:", "SETTING:", "EXPOSURE:", "PEOPLE:", "CONTEXT:", "COVER:",
+               "RISK:", "PRIVACY:", "LOCATION:", "SKIN:", "MOVE:", "BACKDROP:",
+               "ONLY:", "NOTE:", "STEP:", "RULES:")
+
+LEGWEAR_WORDS = ("trouser", "jean", "shorts", "jogger", "sweatpant", "legging",
+                 "skirt", "kilt", "cargo", "chino", "tights")
+LEGWEAR_TELLS = ("trouser", "fly", "zip", "pocket")
+OUT_WORDS = ("lobby", "out into", "out onto", "outside", "car park", "pavement",
+             "steps", "street", "concourse", "foyer", "reception", "stairwell")
+NON_ENGLISH = ("continuar", "continuer", "verdader", "falso", "eikä", "sittemmin",
+               "jätti", "perillisi", "apartamentuak", "och", "att", "med", "för",
+               "är", "nous", "vous", "avec", "pour", "dans", "pero", "porque",
+               "este", "esta", "muy", "mucho", "gebehen", "rubes", "rube")
+ANATOMY_WORDS = ("cock", "balls", "arse", "ass", "chest", "breast", "nipple",
+                 "pussy", "genitals", "thigh", "hip", "bare", "naked", "nude",
+                 "strip", "cage")
+QUIET_WORDS = ("nobody", "no one", "deserted", "empty", "empties")
+PHONE_WORDS = ("phone", "camera")
+
+GEAR_PHYSICS = {
+    "cage": "worn on the cock and invisible until whatever is over it moves. Over trousers: fly open, waistband to mid-thigh, underwear with it. Over a thong or nothing: the waistband down or aside is the whole job. A shirt off reveals nothing. It can be lifted off, but then it is an object in your hand and no longer worn - say which.",
+    "chastity": "same as a cage - whatever is over it moves, waistband to mid-thigh at most. Shirt is irrelevant to the shot.",
+    "plug": "a plug is inside - it is invisible from the front. It needs either a rear view with the phone held low behind you, or your back turned to a mirror. It cannot share a frame with something held out in front.",
+    "blindfold": "a blindfolded sub cannot see the phone - give a timer, a count, or a mirror",
+    "rope": "roped arms cannot hold the phone",
+    "cuffs": "cuffed wrists mean the phone is propped or on a timer",
+    "collar": "a collar means a leash is available",
+    "heels": "heels change the stance and the balance",
+}
+
+MOVES = {
+    1: ["hook a thumb in the waistband and ease it down an inch",
+        "lift the hem to the navel and hold it there",
+        "drag a fingertip down your own sternum and leave it low"],
+    2: ["lift the hem to just under the nipple and hold it",
+        "ease the waistband down to the top of the arse and hold it",
+        "cup yourself through the fabric and squeeze once"],
+    3: ["pull the hem up over one nipple and leave it there",
+        "ease the waistband down and bring the {X} out over it",
+        "get a hand inside and work yourself slowly"],
+    4: ["ease the waistband down to mid-thigh and bring the {X} and balls out",
+        "turn your back, ease the waistband to mid-thigh, and let the arse read",
+        "get the {X} out and work it, stopping just short"],
+    5: ["ease the waistband to mid-thigh, bring the {X} out and turn side on so the {X} and a cheek of the arse both read",
+        "lift the hem over a nipple, ease the waistband to mid-thigh, and hold both",
+        "everything out, working yourself with the other hand, held at the edge"],
+}
+
+
+def worn_line(state):
+    """Canonical outfit line. 'clothing' only when nothing is known."""
+    return (state.get("outfit_detail")
+            or ", ".join(state.get("outfit_items") or [])
+            or state.get("current_outfit")
+            or FALLBACK_OUTFIT)
+
+
+def has_outfit(state):
+    """Predicate for slots._filled - do not compare worn_line strings."""
+    return worn_line(state) != FALLBACK_OUTFIT
+
+
+def _gear_notes(outfit):
+    low = (outfit or "").lower()
+    hits = []
+    for k, v in GEAR_PHYSICS.items():
+        if k not in low:
+            continue
+        if re.search(rf"\b(no|without|not wearing|off)\s+(the\s+|a\s+|my\s+)?{k}\b", low):
+            continue
+        hits.append(v)
+    return " / ".join(hits[:3])
+
+
+def _has_legwear(outfit):
+    return any(w in (outfit or "").lower() for w in LEGWEAR_WORDS)
+
+
+def _relocates(move):
+    return bool(move) and any(w in move.lower() for w in OUT_WORDS)
+
+
+def subject_noun(state, outfit):
+    low = (outfit or "").lower()
+    if "cage" in low or "chastity" in low:
+        return "cage"
+    return {"male": "cock", "trans": "cock", "female": "pussy"}.get(state.get("gender"), "it")
+
+
+def _pick_move(risk, state, subject):
+    pool_all = [m.format(X=subject) for m in MOVES[risk]]
+    recent = state.get("recent_moves") or []
+    pool = [m for m in pool_all if m not in recent]
+    return random.choice(pool or pool_all)
+
+
+def _select_kinks(yes, okay):
+    selected = []
+    if yes:
+        selected.append(random.choice(yes))
+        rest = [k for k in yes if k not in selected]
+        if rest and random.random() < 0.5:
+            selected.append(random.choice(rest))
+    for _ in range(random.randint(1, 3) - len(selected)):
+        avail = [k for k in okay if k not in selected]
+        if not avail:
+            break
+        selected.append(random.choice(avail))
+    return selected
+
+
+def _tidy(text):
+    kept = [l for l in text.splitlines()
+            if not any(l.strip().upper().startswith(p) for p in BODY_LABELS)]
+    text = "\n".join(kept)
+    text = text.replace("**", "").replace("__", "")
+    text = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+)\*", r"\1", text)
+    text = re.sub(r"_+", "", text)
+    text = re.sub(r"[ \t]*\([ \t]*\)", "", text)
+    text = re.sub(r"[ \t]*\)[ \t]*(?=[;,.])", "", text)
+    text = re.sub(r"[ \t]+([;,.])", r"\1", text)
+    text = re.sub(r";[ \t]*$", ".", text)
+    text = re.sub(r"\.(?=[A-Za-z])", ". ", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return text.strip()
+
+
+def _parse(response):
+    blocks, current, setting = [], [], None
+    for line in (response or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        m = re.match(r"^[*_#\s]*TASK[*_]*\s*:\s*(.+)", s, re.IGNORECASE)
+        if m:
+            if current:
+                blocks.append(" ".join(current))
+            current = [m.group(1).strip()]
+            continue
+        m = re.match(r"^[*_#\s]*SETTING[*_]*\s*:\s*(.+)", s, re.IGNORECASE)
+        if m:
+            setting = m.group(1).strip()
+            continue
+        if re.match(r"^[*_#\s]*(EXPOSURE|PEOPLE|CONTEXT|COVER|RISK|PRIVACY|LOCATION)"
+                    r"[*_]*\s*:", s, re.IGNORECASE):
+            continue
+        current.append(s)
+    if current:
+        blocks.append(" ".join(current))
+    return (_tidy(max(blocks, key=lambda b: len(b.split())) if blocks else ""), setting)
+
+
+SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line. Never a second draft.
+- The task must be sexual and must express at least one USE kink.
+- Two steps maximum. A conditional counts as two on its own.
+- One action, one photo, photo proof required.
+- No time durations.
+- Never use: {forbidden}
+- The Move line is fixed content. Adapt it to what is worn and what the gear allows; never replace it. It already names the body part correctly - keep that noun.
+- Never name a body part the sub does not have.
+- Obey the gear physics. Never claim an erection in a cage, never ask a blindfolded sub to frame a shot.
+- The task must expose what it photographs. If the subject is under clothing, say what moves and how far.
+- Underwear is not a separate layer. It moves with the garment above it.
+- If gear comes off the body, say so, and stop describing it as worn.
+- Only garments named in Wearing exist.
+- A garment goes to mid-thigh or to the ankles. Pick one, never both.
+- The Skin cap is hard. "Strip to nothing but" is only legal at 4-5.
+- English only. No foreign words, no foreign headings.
+- Open with one short clause about who is there. At "nobody around" just start.
+- Only the people in WHO ELSE IS HERE exist.
+- Nobody may be asked for anything. No holding, no taking the photo, no counting.
+- Never stand on furniture unless the block says there is something to stand on.
+- Undress FIRST, then take the photo.
+- Never say "both hands". One hand holds the camera; say "your free hand".
+- Only use a prop when the thing photographed is in both hands, or the shot needs distance. One prop maximum.
+- Prep comes first. If the prop needs sizing, cutting, filling or arranging, that happens before the action.
+- A mirror is a place, not a prop.
+- Say what the photo must show, concretely.
+- The last sentence states what is bare and what the photo shows. Nothing else in it.
+- At risk 3 and above an anatomy word appears somewhere, or the task is wrong.
+- Never leave a blank, underscore, bracket or dangling punctuation.
+- Write prose only. No headings, no labels, no bold.
+- Say "the photo", never "photos"."""
+
+QUICK = """- This is a quick reveal, not a staged scene. Do not name a fixture of the place.
+- Three sentences. Not four.
+- One hand, phone low and close. No props, no surfaces, nothing to balance on.
+- One item may come off, not a full strip.
+- Count the verbs. More than two actions means cut one."""
+
+FULL = """- Build the set piece around the Move line. The Move is the body action; the setting is only where it happens.
+- You have the run of the place for the setting. Name one fitting the Move can be done against.
+- Assume a place like this has the fittings its kind normally has.
+- If they do not have the room or the thing, they will say so and you rewrite."""
+
+
+def _checks(low, ctx):
+    """Yield (name, failed) for every post-condition."""
+    yield "forbidden kink", any(
+        k in ctx["forbidden"] and any(w in low for w in words)
+        for k, words in kinks.FORBIDDEN_WORDS.items())
+    if ctx["gender"] == "male":
+        yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy"))
+    if "cage" in low and not ctx["caged"]:
+        yield "cage not worn", True
+    if not ctx["legwear"] and not ctx["travel"]:
+        yield "legwear named", any(w in low for w in LEGWEAR_TELLS)
+    yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH)
+    if ctx["risk"] >= 3:
+        yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
+    if ctx["tells"]:
+        yield "no kink expressed", not any(w in low for w in ctx["tells"])
+    if ctx["quick"]:
+        yield "phone written in", any(w in low for w in PHONE_WORDS)
+        yield "fixture in quick", any(f.lower() in low for f in ctx["fittings"] if len(f) > 4)
+    if ctx["rung"] >= 2:
+        yield "called quiet", any(w in low for w in QUIET_WORDS)
+
+
+def _reconcile(stated, default, location):
+    if not stated or stated == default:
+        return ""
+    if privacy.exposure_rank(stated) > privacy.exposure_rank(default):
+        return (f"Note: they say {privacy.PRIVACY_DESC[stated].lower()}, busier than a {location} "
+                f"normally is. Put someone actually about, and looking.\n")
+    return (f"Note: they say {privacy.PRIVACY_DESC[stated].lower()}, but a {location} is normally "
+            f"{privacy.PRIVACY_LABELS[default].lower()}. Have the task say why it is quiet - time "
+            f"of day, closed, empty lane - or let someone appear.\n")
+
+
+def _travel(outfit, relocating):
+    if not relocating:
+        return ""
+    return (f"They are in {outfit} and cannot walk out like that. They may pull on ONE minimal "
+            f"item for the walk and take it off at the spot - name the item, say it comes off. "
+            f"Do not dress them fully.\n")
+
+
+def _underdressed(outfit, location, default):
+    if privacy.exposure_rank(default) < 2:
+        return ""
+    return (f"They are in {outfit} in a {location} - wildly underdressed for it. Say so once, then "
+            f"make the concealment the point: nobody expects this here, so the only way it works "
+            f"is not being spotted.\n")
+
+
+def _prompt(state, prof, outfit, gender, location, others, baseline, stated, default,
+            rung, risk, quick, move, selected, forbidden, who, spot, no_cover,
+            chosen, blocker_text):
+    level = privacy.EXPOSURE_LADDER[rung]
+    body_parts, note = GENDER_GUIDELINES.get(gender, GENDER_GUIDELINES["nonbinary"])
+    legwear = _has_legwear(outfit)
+    relocating = _relocates(move) or _relocates(chosen)
+
+    present = privacy.PRIVACY_DESC[baseline]
+    if others == "kids":
+        present += ", and children may be about"
+
+    if quick:
+        skin_line = f"Move: {chosen}"
+        phone = "in your hand, out of shot - do not mention it"
+        cover = QUICK_COVER.get(level, QUICK_COVER["about"]).format(spot=spot)
+        if no_cover:
+            cover = "nowhere to hide - turn your back, keep it brief, accept being seen"
+        branch = QUICK
+        setting_prompt = "SETTING: <how out of the way, 2-4 words>"
+        order = ("1. Get out of the main flow. Anywhere will do - do not go looking for a "
+                 "particular fixture.\n2. Write the task around the Move line and nothing else.")
+    else:
+        skin_line = f"Move: {chosen}\nSkin cap for risk {risk}: {SKIN_BY_RISK[risk]}"
+        phone = ("propped - both hands free, say what in three words"
+                 if random.random() < PROP_CHANCE
+                 else "in your hand, out of shot - do not mention it")
+        cover = COVER_BEATS[level].format(spot=spot)
+        if no_cover:
+            cover = ("no cover here - keep it to one item, shoot close to the body, and use a "
+                     "wall you can face. Brief and accepted beats hidden and impossible.")
+        branch = FULL
+        setting_prompt = "SETTING: <the setting, 2-5 words>"
+        order = ("1. Pick one fitting inside this place that the Move can be done against.\n"
+                 "2. Avoid anything blocked.\n3. Write the set piece around the Move.")
+
+    move_line = (f"{move} - you are now {level} ({privacy.PRIVACY_DESC[level].lower()})"
+                 if move else "stays where it is")
+
+    lower_line = ("" if legwear else
+                  "No legwear is worn - no fly, no zip, no pocket, nothing to push down. "
+                  "The waistband alone is what moves.\n")
+    anatomy_text = (f"Anatomy - only these exist ({note}): {', '.join(body_parts)}" if note
+                    else f"Anatomy - only these exist: {', '.join(body_parts)}")
+    desired_text = ", ".join(k for k in selected if state.get(f"kink_{k}") == "yes") or "none"
+    recent_text = "\n".join(f"- {r}" for r in (state.get("recent_settings") or [])[-8:]) or "none yet"
+    rules = SHARED.format(forbidden=", ".join(forbidden) or "nothing") + "\n" + branch
+
+    return f"""Write ONE task for a {gender} sub. Stay in voice, but obey the format exactly.
+
+This is a sexual task. It is not a wardrobe check and not a puzzle. The body is the subject; the
+place is only where it happens.
+
+Location: {location}
+Fittings here: {", ".join(prof.get("fittings") or [])}
+Context: {present}
+Privacy: {baseline} - {privacy.PRIVACY_DESC[baseline]}
+{_reconcile(stated, default, location)}This setting changes that: {move_line}
+Cover during the task: {level}
+Cover (required): {cover}
+Risk: {risk}/5 - {RISK_LEVELS[risk]}
+{skin_line}
+Phone: {phone}
+Wearing: {outfit}
+{lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, default)}Gear physics - obey these: {_gear_notes(outfit) or "nothing special"}
+{anatomy_text}
+DESIRED: {desired_text}
+USE - at least one must actually be expressed: {", ".join(selected)}
+
+KNOWN BLOCKERS HERE - do not build around these:
+{blocker_text}
+
+RECENTLY USED HERE - prefer variety:
+{recent_text}
+
+WHO ELSE IS HERE - taken from the place, do not add to it:
+{contract.block(who)}
+
+Work in this order:
+{order}
+
+Rules:
+{rules}
+
+Reply exactly, once:
+TASK: <the task>
+{setting_prompt}
+EXPOSURE: <alone|caught|about|watched>"""
+
+
+async def generate_task_text(state, session, *, voice, model=None):
+    vk = venue.resolve(state.get("location") or "")
+    outfit = worn_line(state)
+    gender = state.get("gender") or "nonbinary"
+    location = state.get("location") or "Unknown"
+    others = state.get("context_others") or "alone"
+    intensity = state.get("intensity") or "standard"
+
+    prof = await venue_ai.profile(state, location)
+    default = privacy.default_for(state, vk, prof)
+    spot = (state.get("hide_spot") or "").strip() or random.choice(
+        prof.get("cover") or ["the doorway"])
+
+    blockers = session.query(LocationConstraint).filter(
+        LocationConstraint.user_id == state.user_id,
+        LocationConstraint.location == location,
+        LocationConstraint.expires_at > datetime.now(timezone.utc)).all()
+    no_cover = any(privacy.is_no_cover(b.constraint) for b in blockers)
+    blocker_text = "\n".join(f"- {b.constraint}" for b in blockers) or "none"
+
+    stated = privacy.normalise_privacy(state.get("privacy"))
+    baseline = stated or default
+
+    move, target = None, 0
+    if random.random() < EXPOSURE_CHANCE:
+        move, target = venue.pick_exposure(
+            baseline, prof.get("moves") or [], [b.constraint for b in blockers])
+    if intensity == "gentle" and move and random.random() < 0.5:
+        move, target = None, 0
+
+    rung = privacy.exposure_rank(privacy.effective_privacy(baseline, target))
+    quick = rung >= QUICK_AT
+    delta = max(0, rung - privacy.exposure_rank(baseline))
+    risk = rung + 1 + INTENSITY_SHIFT.get(intensity, 0)
+    if not quick:
+        risk += 2
+    if no_cover:
+        risk -= 1
+    risk = max(1, min(5, risk))
+
+    yes = [k for k in kinks.KINK_CATEGORIES if state.get(f"kink_{k}") == "yes"]
+    okay = [k for k in kinks.KINK_CATEGORIES if (state.get(f"kink_{k}") or "okay") == "okay"]
+    forbidden = [k for k in kinks.KINK_CATEGORIES if state.get(f"kink_{k}") == "no"]
+    if not yes and not okay:
+        return FALLBACKS[risk], risk, delta, rung
+
+    selected = _select_kinks(yes, okay)
+    tells = kinks.tell_words(selected)
+    subject = subject_noun(state, outfit)
+    chosen = _pick_move(risk, state, subject)
+    who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
+
+    prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
+                     default, rung, risk, quick, move, selected, forbidden, who, spot,
+                     no_cover, chosen, blocker_text)
+
+    ctx = {"forbidden": forbidden, "gender": gender, "caged": "cage" in outfit.lower(),
+           "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
+           "risk": risk, "tells": tells, "quick": quick,
+           "fittings": prof.get("fittings") or [], "rung": rung}
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        raw = await venice.chat([{"role": "user", "content": prompt}], voice,
+                                temperature=0.95,
+                                model=model or venice.TASK_TEXT_MODEL)
+        if not raw:
+            continue
+        low = raw.lower()
+        failed = [n for n, bad in _checks(low, ctx) if bad]
+        broke = (contract.guard_interaction(low)
+                 or contract.guard_standing(low, who))
+        if broke:
+            failed.append(f"contract: {broke}")
+        body, setting = _parse(raw)
+        if not failed and body:
+            logger.info(f"task ok on attempt {attempt} at risk {risk}")
+            state["recent_moves"] = ((state.get("recent_moves") or []) + [chosen])[-6:]
+            if setting:
+                state["recent_settings"] = ((state.get("recent_settings") or []) + [setting])[-8:]
+            return body, risk, delta, rung
+        logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
+
+    logger.error(f"task fell back at risk {risk} after {MAX_ATTEMPTS} attempts")
+    return FALLBACKS[risk], risk, delta, rung
