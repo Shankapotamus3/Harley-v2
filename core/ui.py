@@ -29,15 +29,16 @@ KINK_LEVELS = {
     "yes": {"emoji": "Y", "name": "Yes", "desc": "Desired"},
 }
 
-# (key, label, description, risk shift). Order is the scale.
+# (key, label, description, risk band). Order is the scale. The band is the act itself -
+# public scales the number shown, never the band.
 INTENSITY_LEVELS = [
-    ("soft", "Soft", "Two bands down. Clothing mostly stays on.", -2),
-    ("gentle", "Gentle", "A band down, and exposure moves usually skipped.", -1),
-    ("standard", "Standard", "The place sets the risk. No adjustment.", 0),
-    ("harsh", "Harsh", "A band up. More skin, less cover.", 1),
-    ("brutal", "Brutal", "Two bands up. The place barely matters.", 2),
+    ("soft", "Soft", "A 1. Clothing shifted aside, nothing off.", 1),
+    ("gentle", "Gentle", "A 2. One quick moment, nothing leaves the waistband.", 2),
+    ("standard", "Standard", "A 3. The usual - some skin, held long enough to shoot.", 3),
+    ("harsh", "Harsh", "A 4. Out properly, mid-thigh, nothing in the way.", 4),
+    ("brutal", "Brutal", "A 5. Everything that needs to be out, held.", 5),
 ]
-INTENSITY_SHIFT = {k: s for k, _, _, s in INTENSITY_LEVELS}
+INTENSITY_SHIFT = {k: b for k, _, _, b in INTENSITY_LEVELS}
 INTENSITY_LABEL = {k: n for k, n, _, _ in INTENSITY_LEVELS}
 INTENSITY_DESC = {k: d for k, _, d, _ in INTENSITY_LEVELS}
 DEFAULT_INTENSITY = "standard"

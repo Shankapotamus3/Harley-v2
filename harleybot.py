@@ -148,11 +148,11 @@ def _is_public(state):
 
 
 def _intensity_note(state):
-    """Public is a band up on its own, so the dial only works one way there."""
+    """Public inflates the number, never the act."""
     if _is_public(state):
-        return ("You're out in public, so it's already a band up - standard is the top here. "
-                "Soft is the only thing that pulls it back, and it still won't get you below a 3.")
-    return "Risk comes from the place. Intensity shifts it."
+        return ("Out here the number goes up two but the task doesn't - pick the act you want "
+                "and it'll just read as riskier.")
+    return "Intensity sets the act itself, 1 to 5."
 
 
 def _privacy_for_present(kind, location):
@@ -250,8 +250,11 @@ def main_menu():
     ])
 
 
-def _task_header(risk, intensity):
-    return f"Risk {risk}/5 ({ui.INTENSITY_LABEL.get(intensity, intensity)})\n\n"
+def _task_header(risk, intensity, base=None):
+    label = ui.INTENSITY_LABEL.get(intensity, intensity)
+    if base and base != risk:
+        return f"Risk {risk}/5 ({label} - a {base} anywhere else)\n\n"
+    return f"Risk {risk}/5 ({label})\n\n"
 
 
 def _chat_context(state):
@@ -266,7 +269,7 @@ def _chat_context(state):
     if state.get("intensity"):
         label = ui.INTENSITY_LABEL.get(state["intensity"], state["intensity"])
         if _is_public(state):
-            label += " (public - already a band up, so standard is the top)"
+            label += " (public - the number reads two higher, the act is unchanged)"
         bits.append(f"Intensity: {label}")
     return "\n".join(bits)
 
@@ -631,7 +634,7 @@ async def present_callback(update, context):
     state["context_alone"] = (kind == "alone")
     state["privacy"] = _privacy_for_present(kind, location)
     state["pending"] = None
-    note = " - standard is the top out here." if kind == "public" else "."
+    note = " - the risk number will read two higher out here." if kind == "public" else "."
     await q.edit_message_text(
         f"{ui.PRESENT_OPTIONS[kind]} - cover: {privacy.PRIVACY_LABELS[state['privacy']]}{note}\n\n"
         f"{location}\n\n/task when ready.",
@@ -950,7 +953,7 @@ async def issue_task(update, context, label="TASK"):
             await update.effective_message.reply_text(f"Couldn't write that one - {err}")
             return
         _schedule_expiry(context, user.id, task.id)
-        note = _task_header(task.risk_level, _intensity(state))
+        note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
         await update.effective_message.reply_text(
             f"{label}\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
@@ -1063,7 +1066,7 @@ async def blocker_input(update, context):
         task.blocked_count += 1
         new.status = "superseded"
         session.commit()
-        note = _task_header(task.risk_level, _intensity(state))
+        note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
         await update.effective_message.reply_text(
             f"REWORKED\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
@@ -1095,7 +1098,7 @@ async def mercy_callback(update, context):
         task.expires_at = new.expires_at
         new.status = "superseded"
         session.commit()
-        note = _task_header(task.risk_level, _intensity(state))
+        note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
         await context.bot.send_message(chat_id=user.id,
                                        text=f"NEW\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
                                        reply_markup=task_keyboard(task.id, get_title()))
@@ -1360,7 +1363,7 @@ async def scheduled_check(context):
                 minutes=random.randint(state.get("min_interval") or 30,
                                        state.get("max_interval") or 180))
             _schedule_expiry(context, uid, task.id)
-            note = _task_header(task.risk_level, _intensity(state))
+            note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
             await context.bot.send_message(
                 chat_id=uid, text=f"AUTO\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
                 reply_markup=task_keyboard(task.id, get_title()))
