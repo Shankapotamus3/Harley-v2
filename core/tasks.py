@@ -49,9 +49,17 @@ PUBLIC_SCALE = 2
 
 # Categories that actually have a column. The key IS the column name.
 KINKS = [k for k in kinks.KINK_CATEGORIES if k in _PERSIST]
-for _k in sorted(set(kinks.KINK_CATEGORIES) - set(KINKS)):
-    logger.warning(f"kink '{_k}' has no column - never selectable")
-del _k
+
+
+def _check_kinks():
+    """Warn about categories with no column. Returns the mismatches."""
+    missing = sorted(set(kinks.KINK_CATEGORIES) - set(KINKS))
+    for name in missing:
+        logger.warning(f"kink '{name}' has no column - never selectable")
+    return missing
+
+
+MISSING_KINKS = _check_kinks()
 
 RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
 
