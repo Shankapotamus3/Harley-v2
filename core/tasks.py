@@ -13,14 +13,15 @@ Sustained action (edging, holding a pose) is only allowed once cover is named.
 
 Intensity sets a ceiling, not a slot. A 5 mostly serves 5s but will sometimes hand back a 2,
 so brutal does not mean maximal every time. Public never changes the band - it scales the
-number the sub is shown, because the same act is a bigger deal in an aisle.
+number the sub is shown, because the same act is a bigger deal in an aisle. Alone gets the
+deepest move pool, because there is room and nothing coming.
 """
 
 import os, re, random, logging
 from datetime import datetime, timezone
 
 from . import contract, privacy, venue, venue_ai, venice
-from .state import LocationConstraint
+from .state import LocationConstraint, _PERSIST
 from .tables import kinks
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,12 @@ DEFAULT_CEILING = 3
 BAND_FALLOFF = 1.5
 # Public multiplies the readout, never the act. A 3 in an aisle reads as a 5.
 PUBLIC_SCALE = 2
+
+# Categories that actually have a kink_ column. A mismatch would silently ignore a "no".
+KINKS = [k for k in kinks.KINK_CATEGORIES if f"kink_{k}" in _PERSIST]
+for _k in sorted(set(kinks.KINK_CATEGORIES) - set(KINKS)):
+    logger.warning(f"kink '{_k}' has no kink_{_k} column - never selectable")
+del _k
 
 RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
 
@@ -81,8 +88,9 @@ COVER_WORDS = ("behind", "back to", "back against", "out of the", "eyeline", "al
                "away from", "side of", "facing the")
 
 # In public the sub finds the spot, so the task only has to send them somewhere - not name it.
-RELOCATE_WORDS = ("quiet", "empty", "out of the way", "out of sight", "corner", "aisle",
-                  "stairwell", "stairs", "fitting room", "back of", "away from", "tucked",
+RELOCATE_WORDS = ("quiet", "empty", "out of the way", "out of sight", "out of the flow",
+                  "back to the wall", "against the wall", "corner", "aisle", "stairwell",
+                  "stairs", "fitting room", "back of", "away from", "tucked", "shoulder to",
                   "off to the side", "dead end", "side street", "end of the")
 
 # Fittings too generic to count as building a quick task around one.
@@ -114,7 +122,7 @@ KINK_BEAT = {
     "spanking": "a hand brought down hard on the arse",
     "bondage": "wrists held behind the back or tied",
     "sensory": "eyes shut, or a blindfold on",
-    "breathplay": "breath held, counting it out",
+    "breathplay": "breath held to a slow count and released - say the count",
     "edging": "worked to the edge and stopped",
     "petplay": "on all fours, face low",
     "feminization": "something feminine actually worn",
@@ -131,6 +139,11 @@ KINK_VERBAL = {
     "watersports": "a line about needing to piss",
     "pain": "a line about the sting",
 }
+
+# Feminization needs something to land on. A neutral outfit gets nothing.
+FEMININE_WORDS = ("dress", "skirt", "blouse", "bra", "heels", "stocking", "tights",
+                  "corset", "chemise", "nightie", "lingerie", "thong", "panties",
+                  "makeup", "hair clip")
 
 # Last resort. {X} is the subject noun, {beat} the kink, {cover} the spot.
 FALLBACKS = {
@@ -201,12 +214,30 @@ MOVES = {
         "everything out, working yourself with the other hand, held at the edge"],
 }
 
-QUICK_MOVES = [
-    "ease the waistband down and bring the {X} out over it",
-    "lift the hem to just under the nipple and hold it",
-    "ease the waistband to mid-thigh and get the {X} out",
-    "get the {X} out and hold it clear of the fabric",
-]
+QUICK_MOVES = {
+    1: ["hook a thumb in the waistband and ease it down an inch",
+        "lift the hem to the navel and hold it there"],
+    2: ["lift the hem to just under the nipple and hold it",
+        "ease the waistband down to the top of the arse and hold it",
+        "cup yourself through the fabric and squeeze once"],
+    3: ["pull the hem up over one nipple and leave it there",
+        "ease the waistband down and bring the {X} out over it",
+        "get a hand inside and work yourself slowly"],
+    4: ["ease the waistband to mid-thigh and get the {X} out",
+        "turn your back, ease the waistband to mid-thigh, and let the arse read"],
+    5: ["ease the waistband to mid-thigh, bring the {X} out and hold it there",
+        "everything out over the band, held"],
+}
+
+# Only when nobody is about - these need room or time a public task cannot afford.
+HOME_MOVES = {
+    3: ["sit back on the sofa, get the {X} out and work it slowly",
+        "stand at the counter with the hem up and your back to the mirror"],
+    4: ["kneel up on the bed, waistband to mid-thigh, and lean forward so the arse reads",
+        "get the {X} out and work it against the door frame, stopping short"],
+    5: ["on your back on the bed, legs open, everything out and held at the edge",
+        "face down over the arm of the sofa, waistband to the knees, and hold the pose"],
+}
 
 # Public splits the top of the band by stance, not by skin - nothing can come off.
 PUBLIC_MOVES = {
@@ -278,6 +309,10 @@ def _nude(outfit):
     return any(w in (outfit or "").lower() for w in NUDE_WORDS)
 
 
+def _feminine(outfit):
+    return any(w in (outfit or "").lower() for w in FEMININE_WORDS)
+
+
 def _distinct_fittings(low, fittings):
     return {f for f in fittings
             if len(f) > 4 and f.lower() not in GENERIC_FITTINGS and f.lower() in low}
@@ -304,11 +339,13 @@ def _roll_band(ceiling):
     return random.choices(levels, weights=weights, k=1)[0]
 
 
-def _pick_move(band, state, subject, quick=False, public=False):
+def _pick_move(band, state, subject, quick=False, public=False, alone=False):
     if quick and public and band >= 4:
         pool_src = PUBLIC_MOVES[min(band, 5)]
     elif quick:
-        pool_src = QUICK_MOVES
+        pool_src = QUICK_MOVES[band]
+    elif alone and band >= 3:
+        pool_src = HOME_MOVES[band]
     else:
         pool_src = MOVES[band]
     pool_all = [m.format(X=subject) for m in pool_src]
@@ -451,6 +488,13 @@ PUBLIC = """- They are in public. Nobody here agreed to any of it.
 - They will not be naked here. Nothing comes off. The band sets how far the waistband goes and how long it stays - a 5 is held, side on, while a 3 is out and away.
 - Never assert that somebody is looking. They are looking at the place - "if anyone looks up"."""
 
+PRIVATE = """- Nobody is about and nothing is coming. Use the room.
+- You may name one surface or position from the fittings and put them against it. The Move is
+  still one action, but the stance can be worth describing.
+- Standing on the bed or kneeling on the sofa is allowed. Furniture is not furniture here.
+- One prop is allowed and encouraged. Say where it came from.
+- Slow is fine. Take the time the Move needs."""
+
 
 def _checks(low, ctx):
     """Yield (name, failed) for every post-condition."""
@@ -588,6 +632,8 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
                  "fixture. They find it.\n2. Then the Move. Nothing happens before the walk.")
         setting_prompt = "SETTING: <the kind of quiet spot they would find here, 2-4 words>"
         branch = branch + "\n" + PUBLIC
+    elif others == "alone":
+        branch = branch + "\n" + PRIVATE
 
     move_line = (f"{move} - you are now {level} ({privacy.PRIVACY_DESC[level].lower()})"
                  if move else "stays where it is")
@@ -661,6 +707,7 @@ async def generate_task_text(state, session, *, voice, model=None):
     others = state.get("context_others") or "alone"
     intensity = state.get("intensity") or "standard"
     public = others == "public"
+    alone = others == "alone"
 
     prof = await venue_ai.profile(state, location)
     default = privacy.default_for(state, vk, prof)
@@ -699,11 +746,16 @@ async def generate_task_text(state, session, *, voice, model=None):
     # The readout is the lie public tells. The band is what the body is written to.
     shown = min(5, band + (PUBLIC_SCALE if public else 0))
 
-    yes = [k for k in kinks.KINK_CATEGORIES if state.get(f"kink_{k}") == "yes"]
-    okay = [k for k in kinks.KINK_CATEGORIES if (state.get(f"kink_{k}") or "okay") == "okay"]
-    forbidden = [k for k in kinks.KINK_CATEGORIES if state.get(f"kink_{k}") == "no"]
+    yes = [k for k in KINKS if state.get(f"kink_{k}") == "yes"]
+    okay = [k for k in KINKS if (state.get(f"kink_{k}") or "okay") == "okay"]
+    forbidden = [k for k in KINKS if state.get(f"kink_{k}") == "no"]
     subject = subject_noun(state, outfit)
     state["task_base_risk"] = band
+
+    # Feminization needs something to land on, or the model invents around a neutral outfit.
+    if not _feminine(outfit):
+        yes = [k for k in yes if k != "feminization"]
+        okay = [k for k in okay if k != "feminization"]
 
     if not yes and not okay:
         logger.warning("no kinks available at all - serving fallback")
@@ -712,7 +764,7 @@ async def generate_task_text(state, session, *, voice, model=None):
         return _fallback(band, subject, None, spot, public), shown, delta, rung
 
     selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [])
-    chosen = _pick_move(band, state, subject, quick, public)
+    chosen = _pick_move(band, state, subject, quick, public, alone)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
@@ -745,11 +797,10 @@ async def generate_task_text(state, session, *, voice, model=None):
             state["task_degraded"] = False
             state["task_failed"] = []
             state["kinks_now"] = selected
-            state["last_kinks_used"] = ((state.get("last_kinks_used") or [])
-                                        + selected)[-RECENT_KINKS:]
-            state["recent_moves"] = ((state.get("recent_moves") or []) + [chosen])[-6:]
+            state.push("last_kinks_used", selected, RECENT_KINKS)
+            state.push("recent_moves", chosen, 6)
             if setting:
-                state["recent_settings"] = ((state.get("recent_settings") or []) + [setting])[-8:]
+                state.push("recent_settings", setting, 8)
             return body, shown, delta, rung
         logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
         failures.extend(failed or ["empty body"])

@@ -191,6 +191,11 @@ def gender_keyboard():
                                  [InlineKeyboardButton("Non-binary", callback_data="gender_nonbinary")]])
 
 
+def location_keyboard():
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"location_{k}")]
+                                 for k, (label, _, _) in ui.LOCATION_OPTIONS.items()])
+
+
 def present_keyboard():
     return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"present_{k}")]
                                  for k, label in ui.PRESENT_OPTIONS.items()])
@@ -261,6 +266,8 @@ def _chat_context(state):
     bits = []
     if state.get("location"):
         bits.append(f"Place: {state['location']}")
+    if state.get("location_notes"):
+        bits.append(f"Detail: {state['location_notes']}")
     if state.get("context_others"):
         bits.append(f"Who's about: {state['context_others']}")
     worn = tk.worn_line(state)
@@ -289,7 +296,7 @@ def _slot_prompt(key, state):
     if key == "gender":
         return "First - gender:", gender_keyboard()
     if key == "location":
-        return "Where are you? Name it - \"the kitchen\", \"a supermarket on the high street\"", None
+        return "Where are you?", location_keyboard()
     if key == "outfit":
         return "What are you wearing? e.g. jeans and a t-shirt, or just boxers", None
     if key == "privacy":
@@ -435,6 +442,14 @@ async def custom_input(update, context):
             logger.exception("reward failed")
             await msg.reply_text("Render failed.")
         return
+    if pending == "location_detail":
+        detail = msg.text.strip()[:160]
+        state["location_notes"] = detail
+        state["location"] = f"{state.get('location') or 'Unknown'} - {detail}"
+        state["venue_profile"] = None
+        state["pending"] = "slot_present"
+        await msg.reply_text("Who's about?", reply_markup=present_keyboard())
+        return
     if pending in ("slot_location", "custom_location"):
         place = msg.text.strip()[:60]
         state["location"] = place
@@ -535,6 +550,7 @@ async def settings_cmd(update, context):
         f"task model: {state.get('task_model') or venice.IMAGE_MODEL}\n"
         f"reward model: {state.get('reward_model') or venice.IMAGE_MODEL_REWARD}\n"
         f"location: {state.get('location') or 'unset'}\n"
+        f"detail: {state.get('location_notes') or 'unset'}\n"
         f"who's about: {state.get('context_others') or 'unset'}\n"
         f"task pic chance: {TASK_PIC_CHANCE}\n"
         f"reward at: {REWARD_POINTS} pts\n"
@@ -549,6 +565,7 @@ async def details_cmd(update, context):
         await update.effective_message.reply_text(
             f"All set.\n\nwearing: {tk.worn_line(state)}\n"
             f"place: {state.get('location') or 'unset'}\n"
+            f"detail: {state.get('location_notes') or 'unset'}\n"
             f"who's about: {state.get('context_others') or 'unset'}")
         return
     await ask_slot(context.bot, update.effective_chat.id, state, gap)
@@ -734,10 +751,41 @@ async def location_cmd(update, context):
     state["venue"] = None
     state["venue_profile"] = None
     state["hide_spot"] = None
-    state["pending"] = "slot_location"
+    state["location_notes"] = None
+    state["pending"] = None
     slots.mark_asked(state, "location")
-    await update.effective_message.reply_text(
-        "Where are you? Name it - \"the kitchen\", \"a supermarket on the high street\".")
+    await update.effective_message.reply_text("Where are you?", reply_markup=location_keyboard())
+
+
+async def location_choice_callback(update, context):
+    q = update.callback_query
+    await q.answer()
+    key = q.data.split("_", 1)[1]
+    if key not in ui.LOCATION_OPTIONS:
+        await q.edit_message_text("Unknown.")
+        return
+    label, venue_key, question = ui.LOCATION_OPTIONS[key]
+    state = st.get_state(update.effective_user.id)
+    state["venue"] = venue_key
+    state["venue_profile"] = None
+    state["hide_spot"] = None
+    state["location"] = label
+    state["location_notes"] = None
+    if key == "other":
+        state["pending"] = "custom_location"
+        await q.edit_message_text("Name it.")
+        return
+    state["pending"] = "location_detail"
+    await q.edit_message_text(question, reply_markup=InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Skip", callback_data="loc_detail_skip")]]))
+
+
+async def location_detail_skip(update, context):
+    q = update.callback_query
+    await q.answer()
+    state = st.get_state(update.effective_user.id)
+    state["pending"] = "slot_present"
+    await q.edit_message_text("Who's about?", reply_markup=present_keyboard())
 
 
 async def clear_location(update, context):
@@ -851,6 +899,11 @@ async def skip_cmd(update, context):
         slots.mark_skipped(state, pending[5:])
     if pending == "outfit_detail":
         state["outfit_detail"] = None
+    if pending == "location_detail":
+        state["location_notes"] = None
+        state["pending"] = "slot_present"
+        await update.effective_message.reply_text("Who's about?", reply_markup=present_keyboard())
+        return
     state["pending"] = None
     if pending.startswith("slot_") or pending == "outfit_detail":
         await _after_slot(update, user.id)
@@ -900,8 +953,8 @@ async def _heal_pending(update, context, state, user_id):
             return True
         state["pending"] = None
         return False
-    if pending in ("custom_location", "outfit_detail", "hide_spot", "reward_wish",
-                   "interval", "blocker"):
+    if pending in ("custom_location", "location_detail", "outfit_detail", "hide_spot",
+                   "reward_wish", "interval", "blocker"):
         return True
     state["pending"] = None
     return False
@@ -1422,7 +1475,8 @@ def main():
 
     for pattern, fn in (
             (r"^menu_", menu_callback), (r"^wish_skip$", wish_skip_callback),
-            (r"^loc_clear$", clear_location),
+            (r"^loc_clear$", clear_location), (r"^loc_detail_skip$", location_detail_skip),
+            (r"^location_", location_choice_callback),
             (r"^present_", present_callback), (r"^variant_", variant_callback),
             (r"^privacy_", privacy_callback), (r"^intensity_", intensity_callback),
             (r"^setreward_", setreward_callback), (r"^model_", model_callback),
