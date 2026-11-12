@@ -11,10 +11,12 @@ a prop; verbal kinks ride in the closing sentence. Each selected kink is checked
 Quick tasks use short single-action moves and may name one fitting, not build around one.
 Sustained action (edging, holding a pose) is only allowed once cover is named.
 
-Intensity sets a ceiling, not a slot. A 5 mostly serves 5s but will sometimes hand back a 2,
-so brutal does not mean maximal every time. Public never changes the band - it scales the
-number the sub is shown, because the same act is a bigger deal in an aisle. Alone gets the
-deepest move pool, because there is room and nothing coming.
+Intensity sets a ceiling, not a slot. The roll is weighted to the top but never exceeds it - a
+brutal mostly hands back 5s, sometimes a 4, and now and then a 2 as a breather. Public never
+changes the band - it scales the number the sub is shown, because the same act is a bigger deal
+in an aisle. Alone gets the deepest move pool, because there is room and nothing coming.
+
+Column keys are prefixed (kink_exposure). Table keys are bare (exposure). Never mix them.
 """
 
 import os, re, random, logging
@@ -40,15 +42,15 @@ MAX_KINKS = 2
 # The ceiling each intensity allows. The roll below never exceeds it.
 INTENSITY_CEILING = {"soft": 1, "gentle": 2, "standard": 3, "harsh": 4, "brutal": 5}
 DEFAULT_CEILING = 3
-# Steepness of the falloff toward the ceiling. Higher means more often at the top.
-BAND_FALLOFF = 1.5
+# Steepness of the falloff toward the ceiling. 1.0 spreads wide; higher clusters at the top.
+BAND_FALLOFF = 1.0
 # Public multiplies the readout, never the act. A 3 in an aisle reads as a 5.
 PUBLIC_SCALE = 2
 
-# Categories that actually have a kink_ column. A mismatch would silently ignore a "no".
-KINKS = [k for k in kinks.KINK_CATEGORIES if f"kink_{k}" in _PERSIST]
+# Categories that actually have a column. The key IS the column name.
+KINKS = [k for k in kinks.KINK_CATEGORIES if k in _PERSIST]
 for _k in sorted(set(kinks.KINK_CATEGORIES) - set(KINKS)):
-    logger.warning(f"kink '{_k}' has no kink_{_k} column - never selectable")
+    logger.warning(f"kink '{_k}' has no column - never selectable")
 del _k
 
 RISK_LEVELS = {1: "Comfortable", 2: "Mild", 3: "Committed", 4: "Bold", 5: "Brazen"}
@@ -145,13 +147,13 @@ FEMININE_WORDS = ("dress", "skirt", "blouse", "bra", "heels", "stocking", "tight
                   "corset", "chemise", "nightie", "lingerie", "thong", "panties",
                   "makeup", "hair clip")
 
-# Last resort. {X} is the subject noun, {beat} the kink, {cover} the spot.
+# Last resort. {X} is the subject noun, {beat} the kink, {cover} the spot phrase.
 FALLBACKS = {
     1: "Lift the hem and hold it, puddin' - {beat}. Photo wants the {X} in frame and nothing in the way.",
     2: "Ease that waistband down and hold it, doll - {beat}. Photo wants the {X} and how far it's gone.",
     3: "Get it out and hold it clear, sweetheart - {beat}. Photo wants the {X} and the skin either side.",
-    4: "Get behind {cover}, babe, ease the waistband to mid-thigh and bring the {X} and balls out - {beat}. Photo wants the {X} and the bare arse behind it.",
-    5: "Behind {cover}, doll, and everything out - {beat}. Photo wants the {X}, all of it, and nothing hiding it.",
+    4: "Get {cover}, babe, ease the waistband to mid-thigh and bring the {X} and balls out - {beat}. Photo wants the {X} and the bare arse behind it.",
+    5: "{cover}, doll, and everything out - {beat}. Photo wants the {X}, all of it, and nothing hiding it.",
 }
 
 DEFAULT_BEAT = {
@@ -277,6 +279,11 @@ def degraded_note(state):
     return f"\n\n(Safe one - {why}. Ask for another if you want it fresh.)"
 
 
+def _bare(kink):
+    """Table keys are bare, column keys are prefixed. Never mix them."""
+    return kink.replace("kink_", "", 1)
+
+
 def _gear_notes(outfit):
     low = (outfit or "").lower()
     hits = []
@@ -313,6 +320,16 @@ def _feminine(outfit):
     return any(w in (outfit or "").lower() for w in FEMININE_WORDS)
 
 
+def _spot_phrase(spot):
+    """A spot that already carries a preposition needs no 'behind'."""
+    s = (spot or "").strip()
+    if not s:
+        return "somewhere out of the way"
+    if s.split(" ", 1)[0].lower() in ("in", "behind", "under", "by", "at", "beside", "next"):
+        return s
+    return f"behind {s}"
+
+
 def _distinct_fittings(low, fittings):
     return {f for f in fittings
             if len(f) > 4 and f.lower() not in GENERIC_FITTINGS and f.lower() in low}
@@ -330,7 +347,7 @@ def _noun(subject):
 
 
 def _roll_band(ceiling):
-    """Anything up to the ceiling. A 5 can still hand back a 2, just not often."""
+    """Anything up to the ceiling, weighted toward the top. Never above it."""
     ceiling = max(1, min(5, ceiling))
     levels = list(range(1, ceiling + 1))
     if len(levels) == 1:
@@ -372,7 +389,7 @@ def _select_kinks(yes, okay, recent=()):
 
 def _beat_for(kink, band):
     if kink:
-        beat = KINK_BEAT.get(kink) or KINK_VERBAL.get(kink)
+        beat = KINK_BEAT.get(_bare(kink)) or KINK_VERBAL.get(_bare(kink))
         if beat:
             return beat
     return DEFAULT_BEAT[band]
@@ -382,7 +399,8 @@ def _fallback(band, subject, kink, spot, public=False):
     """Built from the brief, not a fixed table. In public the walk comes first."""
     if public:
         spot = "somewhere quiet"
-    text = FALLBACKS[band].format(X=_noun(subject), beat=_beat_for(kink, band), cover=spot)
+    text = FALLBACKS[band].format(X=_noun(subject), beat=_beat_for(kink, band),
+                                  cover=_spot_phrase(spot))
     if public:
         text = f"Get somewhere quiet first, then: {text[0].lower()}{text[1:]}"
     return text
@@ -510,9 +528,9 @@ def _checks(low, ctx):
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH)
     yield "no voice", not any(w in low for w in PET_NAMES)
     for kink in ctx["selected"]:
-        words = kinks.KINK_TELLS.get(kink, ())
+        words = kinks.KINK_TELLS.get(_bare(kink), ())
         if words:
-            yield f"kink '{kink}' not expressed", not any(w in low for w in words)
+            yield f"kink '{_bare(kink)}' not expressed", not any(w in low for w in words)
     if ctx["band"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
     # Public sends them somewhere instead of naming a fixture, so the spot check moves down.
@@ -571,8 +589,8 @@ def _underdressed(outfit, location, rung, relocating, public):
 
 
 def _kink_lines(selected):
-    beats = [KINK_BEAT[k] for k in selected if k in KINK_BEAT]
-    verbal = [KINK_VERBAL[k] for k in selected if k in KINK_VERBAL]
+    beats = [KINK_BEAT[_bare(k)] for k in selected if _bare(k) in KINK_BEAT]
+    verbal = [KINK_VERBAL[_bare(k)] for k in selected if _bare(k) in KINK_VERBAL]
     out = []
     if beats:
         out.append(f"KINK BEAT - fold this into the action, do not just name it: {'; '.join(beats)}")
@@ -596,7 +614,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         present += ", and children may be about"
 
     needs_prop = (not quick) and (random.random() < PROP_CHANCE or any(
-        k in KINK_BEAT for k in selected))
+        _bare(k) in KINK_BEAT for k in selected))
     must_cover = (rung >= 2 and band >= COVER_AT_RISK and not no_cover and not public)
     cover_line = f"MUST APPEAR IN THE TASK - get behind {spot}. " if must_cover else ""
     if public and not no_cover:
@@ -650,9 +668,10 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
                   "The waistband alone is what moves.\n")
     anatomy_text = (f"Anatomy - only these exist ({note}): {', '.join(body_parts)}" if note
                     else f"Anatomy - only these exist: {', '.join(body_parts)}")
-    desired_text = ", ".join(k for k in selected if state.get(f"kink_{k}") == "yes") or "none"
+    desired_text = ", ".join(_bare(k) for k in selected if state.get(k) == "yes") or "none"
     recent_text = "\n".join(f"- {r}" for r in (state.get("recent_settings") or [])[-8:]) or "none yet"
-    rules = SHARED.format(forbidden=", ".join(forbidden) or "nothing") + "\n" + branch
+    rules = SHARED.format(forbidden=", ".join(_bare(k) for k in forbidden) or "nothing")
+    rules += "\n" + branch
 
     return f"""Write ONE task for a {gender} sub. Stay in voice, but obey the format exactly.
 
@@ -675,7 +694,7 @@ Wearing: {outfit}
 {lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, rung, relocating, public)}Gear physics - obey these: {_gear_notes(outfit) or "nothing special"}
 {anatomy_text}
 DESIRED: {desired_text}
-USE - every one of these must land: {", ".join(selected)}
+USE - every one of these must land: {", ".join(_bare(k) for k in selected)}
 {kink_lines}
 
 KNOWN BLOCKERS HERE - do not build around these:
@@ -746,16 +765,16 @@ async def generate_task_text(state, session, *, voice, model=None):
     # The readout is the lie public tells. The band is what the body is written to.
     shown = min(5, band + (PUBLIC_SCALE if public else 0))
 
-    yes = [k for k in KINKS if state.get(f"kink_{k}") == "yes"]
-    okay = [k for k in KINKS if (state.get(f"kink_{k}") or "okay") == "okay"]
-    forbidden = [k for k in KINKS if state.get(f"kink_{k}") == "no"]
+    yes = [k for k in KINKS if state.get(k) == "yes"]
+    okay = [k for k in KINKS if (state.get(k) or "okay") == "okay"]
+    forbidden = [k for k in KINKS if state.get(k) == "no"]
     subject = subject_noun(state, outfit)
     state["task_base_risk"] = band
 
     # Feminization needs something to land on, or the model invents around a neutral outfit.
     if not _feminine(outfit):
-        yes = [k for k in yes if k != "feminization"]
-        okay = [k for k in okay if k != "feminization"]
+        yes = [k for k in yes if k != "kink_feminization"]
+        okay = [k for k in okay if k != "kink_feminization"]
 
     if not yes and not okay:
         logger.warning("no kinks available at all - serving fallback")
@@ -771,7 +790,8 @@ async def generate_task_text(state, session, *, voice, model=None):
                      default, rung, band, shown, quick, move, selected, forbidden, who, spot,
                      no_cover, chosen, subject, blocker_text)
 
-    ctx = {"forbidden": forbidden, "gender": gender, "caged": "cage" in outfit.lower(),
+    ctx = {"forbidden": {_bare(k) for k in forbidden}, "gender": gender,
+           "caged": "cage" in outfit.lower(),
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "band": band, "selected": selected, "quick": quick, "mirror": _names_mirror(chosen),
            "fittings": prof.get("fittings") or [], "rung": rung, "no_cover": no_cover,
@@ -796,11 +816,12 @@ async def generate_task_text(state, session, *, voice, model=None):
             logger.info(f"task ok on attempt {attempt} at band {band}/{ceiling} shown {shown}")
             state["task_degraded"] = False
             state["task_failed"] = []
-            state["kinks_now"] = selected
-            state.push("last_kinks_used", selected, RECENT_KINKS)
-            state.push("recent_moves", chosen, 6)
+            state["kinks_now"] = [_bare(k) for k in selected]
+            state["last_kinks_used"] = ((state.get("last_kinks_used") or [])
+                                        + selected)[-RECENT_KINKS:]
+            state["recent_moves"] = ((state.get("recent_moves") or []) + [chosen])[-6:]
             if setting:
-                state.push("recent_settings", setting, 8)
+                state["recent_settings"] = ((state.get("recent_settings") or []) + [setting])[-8:]
             return body, shown, delta, rung
         logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
         failures.extend(failed or ["empty body"])

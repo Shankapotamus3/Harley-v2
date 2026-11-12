@@ -148,11 +148,11 @@ def _is_public(state):
 
 
 def _intensity_note(state):
-    """Public inflates the number, never the act."""
+    """Public inflates the number, never the act. Intensity is a ceiling either way."""
     if _is_public(state):
         return ("Out here the number goes up two but the task doesn't - pick the act you want "
                 "and it'll just read as riskier.")
-    return "Intensity sets the act itself, 1 to 5."
+    return "Intensity is a ceiling, not a fixed level - it mostly serves the top, sometimes less."
 
 
 def _privacy_for_present(kind, location):
@@ -258,7 +258,7 @@ def main_menu():
 def _task_header(risk, intensity, base=None):
     label = ui.INTENSITY_LABEL.get(intensity, intensity)
     if base and base != risk:
-        return f"Risk {risk}/5 ({label} - a {base} anywhere else)\n\n"
+        return f"Risk {risk}/5 (rolled a {base} - {label})\n\n"
     return f"Risk {risk}/5 ({label})\n\n"
 
 
