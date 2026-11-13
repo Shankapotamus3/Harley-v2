@@ -172,7 +172,7 @@ FALLBACKS = {
     2: "Ease that waistband down and hold it, doll - {beat}. Photo wants {X} and how far it's gone.",
     3: "Get it out and hold it clear, sweetheart - {beat}. Photo wants {X} and the skin either side.",
     4: "Get {cover}, babe, ease the waistband to mid-thigh and bring {X} out - {beat}. Photo wants {X} and the bare arse behind it.",
-    5: "{cover}, doll, and everything out - {beat}. Photo wants {X}, all of it, and nothing hiding it.",
+    5: "{cover}, doll, strip right down and get it all out - {beat}. Photo wants {X}, all of it, and nothing hiding it.",
 }
 
 DEFAULT_BEAT = {
@@ -294,7 +294,10 @@ def has_outfit(state):
 
 
 def degraded_note(state):
-    why = ", ".join(state.get("task_failed") or []) or "unknown"
+    """Named failures, or nothing at all when the fallback carries the beat itself."""
+    why = ", ".join(state.get("task_failed") or [])
+    if not why:
+        return "\n\n(Safe one - ask for another if you want it fresh.)"
     return f"\n\n(Safe one - {why}. Ask for another if you want it fresh.)"
 
 
@@ -414,15 +417,19 @@ def _beat_for(kink, band):
     return DEFAULT_BEAT[band]
 
 
-def _fallback(band, subject, kink, spot, public=False):
+def _fallback(band, subject, kink, spot, public=False, location=""):
     """Built from the brief, not a fixed table. In public the walk comes first."""
     if public:
         spot = "somewhere quiet"
     text = FALLBACKS[band].format(X=_noun(subject), beat=_beat_for(kink, band),
                                   cover=_spot_phrase(spot))
     if public:
-        text = f"Get somewhere quiet first, then: {text[0].lower()}{text[1:]}"
-    return text
+        return f"Get somewhere quiet first, then: {text[0].lower()}{text[1:]}"
+    # A fallback with no place in it reads as a fragment that starts mid-sentence.
+    place = (location or "").split(" - ")[0].strip()
+    if place:
+        return f"{place} - {text[0].lower()}{text[1:]}"
+    return text[0].upper() + text[1:]
 
 
 def _tidy(text):
@@ -809,7 +816,8 @@ async def generate_task_text(state, session, *, voice, model=None):
         logger.warning("no kinks available at all - serving fallback")
         state["task_degraded"] = True
         state["task_failed"] = ["no kinks set to okay or yes"]
-        return _fallback(skin_band, subject, None, spot, public), shown, delta, rung
+        return (_fallback(skin_band, subject, None, spot, public, location),
+                shown, delta, rung)
 
     selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [],
                              limit=1 if skin_band <= 1 else MAX_KINKS)
@@ -858,8 +866,9 @@ async def generate_task_text(state, session, *, voice, model=None):
 
     logger.error(f"task fell back at band {band} body {skin_band}: {'; '.join(failures)}")
     state["task_degraded"] = True
-    # The fallback carries the kink beat, so reporting "not expressed" on it reads as nonsense.
-    hard = [f for f in failures if not f.startswith("kink '")]
-    state["task_failed"] = sorted(set(hard)) or sorted(set(failures))
-    return (_fallback(skin_band, subject, selected[0] if selected else None, spot, public),
+    # The fallback carries one kink beat, so "not expressed" on it reads as nonsense. Drop those.
+    state["task_failed"] = sorted({f for f in failures if not f.startswith("kink '")})
+    # A verbal beat is a clause, so it slots into the fallback's sentence. A physical one does not.
+    beat_kink = next((k for k in selected if _bare(k) in KINK_VERBAL), None)
+    return (_fallback(skin_band, subject, beat_kink, spot, public, location),
             shown, delta, rung)
