@@ -171,6 +171,15 @@ def task_keyboard(task_id, title):
     ])
 
 
+def verify_keyboard(task_id):
+    """Offered when the verifier says no. 'Looks Right' is the escape hatch."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Looks Right", callback_data=f"vok_{task_id}")],
+        [InlineKeyboardButton("Try Again", callback_data=f"retry_{task_id}"),
+         InlineKeyboardButton("Give Up", callback_data=f"giveup_{task_id}")],
+    ])
+
+
 def intensity_keyboard(selected=None):
     rows = []
     for key, label, _, _ in ui.INTENSITY_LEVELS:
@@ -996,6 +1005,21 @@ def _schedule_expiry(context, user_id, task_id):
                                    data={"user_id": user_id, "task_id": task_id})
 
 
+def _award_completion(state, task, session, now):
+    """Shared by the verifier pass and the override. Returns (gain, reward_due)."""
+    gain = 10 * task.risk_level
+    task.status, task.completed_at = "completed", now
+    task.followup_target = None
+    state["points"] = (state.get("points") or 0) + gain
+    state["streak"] = (state.get("streak") or 0) + 1
+    state["completed_tasks"] = (state.get("completed_tasks") or 0) + 1
+    due = (state.get("points") or 0) >= REWARD_POINTS
+    if due:
+        state["points"] = max(0, (state.get("points") or 0) - REWARD_POINTS)
+    session.commit()
+    return gain, due
+
+
 async def issue_task(update, context, label="TASK"):
     user = update.effective_user
     state = st.get_state(user.id)
@@ -1197,6 +1221,28 @@ async def retry_callback(update, context):
                               reply_markup=task_keyboard(task_id, get_title()))
 
 
+async def verify_override_callback(update, context):
+    """The sub says the verifier is wrong. Believe them - on a rejection or on a fail-out."""
+    q = update.callback_query
+    await q.answer()
+    user = update.effective_user
+    state = st.get_state(user.id)
+    session = st.get_session()
+    try:
+        task = session.query(st.Task).filter_by(
+            id=int(q.data.split("_", 1)[1]), user_id=user.id).first()
+        if not task or task.status not in ("pending", "failed"):
+            await q.edit_message_text("That one's already settled.")
+            return
+        gain, due = _award_completion(state, task, session, datetime.now(timezone.utc))
+        context.user_data.pop("blocked_task_id", None)
+        await q.edit_message_text(f"Counted. +{gain}. Streak {state['streak']}.")
+        if due:
+            await ask_reward(update, context, user.id)
+    finally:
+        session.close()
+
+
 async def handle_photo(update, context):
     user = update.effective_user
     state = st.get_state(user.id)
@@ -1232,12 +1278,16 @@ async def handle_photo(update, context):
             await update.message.reply_text("Verifier down - resend, no attempt used.")
             return
         verified, missing, reason = verdict
+
+        # verify already dropped anything the task never asked for. Second pass is a no-op
+        # unless the verifier named something newly invented.
         if missing and verified != "yes":
-            real = framing.usable_missing(missing, task.task_text)
+            real = framing.relevant(missing, task.task_text, task.followup_target)
             if not real:
                 verified = "yes"
             else:
                 missing = ", ".join(real)
+
         task.verification_attempts += 1
         score = await asyncio.to_thread(render.sharpness_score, data)
         task.sharpness = int(score) if score is not None else None
@@ -1245,16 +1295,8 @@ async def handle_photo(update, context):
             task.cloudinary_url, task.cloudinary_public_id = up["url"], up["public_id"]
 
         if verified == "yes":
-            gain = 10 * task.risk_level
-            task.status, task.completed_at, task.photo_url = "completed", now, photo.file_id
-            task.followup_target = None
-            state["points"] = (state.get("points") or 0) + gain
-            state["streak"] = (state.get("streak") or 0) + 1
-            state["completed_tasks"] = (state.get("completed_tasks") or 0) + 1
-            due = (state.get("points") or 0) >= REWARD_POINTS
-            if due:
-                state["points"] = max(0, (state.get("points") or 0) - REWARD_POINTS)
-            session.commit()
+            task.photo_url = photo.file_id
+            gain, due = _award_completion(state, task, session, now)
             await update.message.reply_text(
                 f"+{gain}. Streak {state['streak']}. {state.get('points') or 0} pts.")
             if due:
@@ -1266,13 +1308,12 @@ async def handle_photo(update, context):
             task.followup_target = None
             state["consecutive_failures"] = (state.get("consecutive_failures") or 0) + 1
             session.commit()
-            await update.message.reply_text(f"Failed. {reason}")
+            await update.message.reply_text(
+                f"Failed. {reason}", reply_markup=verify_keyboard(task.id))
             return
 
         left = 3 - task.verification_attempts
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("Try Again", callback_data=f"retry_{task.id}"),
-            InlineKeyboardButton("Give Up", callback_data=f"giveup_{task.id}")]])
+        keyboard = verify_keyboard(task.id)
         if missing:
             parts = framing.split_missing(missing)
             phone_miss = any(p.lower() in framing.SELFIE_INVISIBLE for p in parts)
@@ -1498,7 +1539,8 @@ def main():
             (r"^kinks_back$", kinks_back_callback), (r"^kinks_done$", kinks_done_callback),
             (r"^complete_", complete_callback), (r"^blocked_", blocked_callback),
             (r"^giveup_", giveup_callback), (r"^retry_", retry_callback),
-            (r"^mercy_", mercy_callback), (r"^sched_", schedule_callback)):
+            (r"^vok_", verify_override_callback), (r"^mercy_", mercy_callback),
+            (r"^sched_", schedule_callback)):
         app.add_handler(CallbackQueryHandler(fn, pattern=pattern))
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, custom_input))
