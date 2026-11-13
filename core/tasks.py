@@ -18,6 +18,9 @@ changes the band - it scales the number the sub is shown, because the same act i
 in an aisle. Alone, the band holds but the body runs ahead: nothing can walk in, so a 1 can
 still take their clothes off.
 
+At home with nobody in, another room is not exposure. Only the window or the door out of it
+raises the rung - one step for the glass, two for leaving.
+
 Column keys are prefixed (kink_exposure). Table keys are bare (exposure). Never mix them.
 """
 
@@ -193,6 +196,16 @@ LEGWEAR_WORDS = ("trouser", "jean", "shorts", "jogger", "sweatpant", "legging",
 LEGWEAR_TELLS = ("trouser", "fly", "zip", "pocket")
 OUT_WORDS = ("lobby", "out into", "out onto", "outside", "car park", "pavement",
              "steps", "street", "concourse", "foyer", "reception", "stairwell")
+
+# At home with nobody in, only these are real exposure. Another room is not.
+HOME_EXPOSURE = ("window", "glass", "curtain", "blind", "balcony", "garden", "yard",
+                 "outside", "front door", "doorstep", "porch", "street", "drive",
+                 "path", "gate", "landing", "shared hall")
+
+# Going out of the door is a bigger step than standing at the glass.
+LEAVE_WORDS = ("outside", "front door", "doorstep", "porch", "street", "drive",
+               "path", "gate", "garden", "yard", "balcony", "landing", "shared hall")
+
 NON_ENGLISH = ("continuar", "continuer", "verdader", "falso", "eikä", "sittemmin",
                "jätti", "perillisi", "apartmentuak", "och", "att", "med", "för",
                "är", "nous", "vous", "avec", "pour", "dans", "pero", "porque",
@@ -804,10 +817,19 @@ async def generate_task_text(state, session, *, voice, model=None):
     stated = privacy.normalise_privacy(state.get("privacy"))
     baseline = stated or default
 
+    at_home = vk == "Home"
+    moves = prof.get("moves") or []
+    # Another room at home is not exposure. Only the glass or the door out of it counts.
+    if at_home and alone:
+        moves = [m for m in moves if any(w in m.lower() for w in HOME_EXPOSURE)]
+
     move, target = None, 0
-    if random.random() < EXPOSURE_CHANCE:
+    if moves and random.random() < EXPOSURE_CHANCE:
         move, target = venue.pick_exposure(
-            baseline, prof.get("moves") or [], [b.constraint for b in blockers])
+            baseline, moves, [b.constraint for b in blockers])
+        if at_home and alone:
+            # A window is one step - someone could see in. The door is two - you are out.
+            target = min(target, 2 if any(w in move.lower() for w in LEAVE_WORDS) else 1)
     if intensity in SOFT_INTENSITY and move and random.random() < (
             1.0 if intensity == "soft" else 0.5):
         move, target = None, 0
