@@ -2,8 +2,9 @@
 """Task generation. The brief is fixed; only the model call retries.
 
 Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
-legwear when there is none, no quiet spot in public - not for missing style. The one
-other exception is voice: a task with no Harley in it is the wrong output.
+legwear when there is none, no cover where cover is the point - not for missing style.
+A task with no pet name is still a task; a task naming a pussy on a male sub is not.
+Checks are HARD (rejects the attempt) or SOFT (logged, served anyway).
 
 A kink must be physically enacted, not namechecked. Physical kinks get a beat line and force
 a prop; verbal kinks ride in the closing sentence. Each selected kink is checked separately.
@@ -294,11 +295,11 @@ def has_outfit(state):
 
 
 def degraded_note(state):
-    """Named failures, or nothing at all when the fallback carries the beat itself."""
+    """Named failures, or a flat admission when only soft misses were left."""
     why = ", ".join(state.get("task_failed") or [])
-    if not why:
-        return "\n\n(Safe one - ask for another if you want it fresh.)"
-    return f"\n\n(Safe one - {why}. Ask for another if you want it fresh.)"
+    if why:
+        return f"\n\n(Safe one - {why}. Ask for another if you want it fresh.)"
+    return "\n\n(Safe one - the writer missed three times. Ask for another if you want it fresh.)"
 
 
 def _bare(kink):
@@ -425,10 +426,11 @@ def _fallback(band, subject, kink, spot, public=False, location=""):
                                   cover=_spot_phrase(spot))
     if public:
         return f"Get somewhere quiet first, then: {text[0].lower()}{text[1:]}"
-    # A fallback with no place in it reads as a fragment that starts mid-sentence.
+    # A fallback with no place reads as a fragment that starts mid-sentence. A dash reads as a
+    # stutter, so the place gets its own sentence and the template opens capitalised.
     place = (location or "").split(" - ")[0].strip()
     if place:
-        return f"{place} - {text[0].lower()}{text[1:]}"
+        return f"{place}. {text[0].upper()}{text[1:]}"
     return text[0].upper() + text[1:]
 
 
@@ -541,40 +543,67 @@ PRIVATE = """- Nobody is about and nothing is coming. Use the room.
 - The band is low because nothing can walk in, not because the act is tame. Clothes can come off."""
 
 
+# Words in a beat line that appear in almost every task, so matching them proves nothing.
+_BEAT_STOP = {"held", "hold", "holding", "something", "against", "behind", "back",
+              "down", "into", "with", "from", "your", "that", "then", "line", "over",
+              "onto", "before", "after", "still", "just", "them", "their"}
+
+
+def _kink_words(kink):
+    """Tells, plus the distinctive words of the beat the model was told to write.
+
+    The model paraphrases. Checking only the tell list fails a task that wrote the beat.
+    """
+    bare = _bare(kink)
+    words = set(kinks.KINK_TELLS.get(bare, ()))
+    for line in (KINK_BEAT.get(bare), KINK_VERBAL.get(bare)):
+        if line:
+            words.update(w for w in re.findall(r"[a-z']+", line.lower())
+                         if len(w) > 3 and w not in _BEAT_STOP)
+    return words
+
+
 def _checks(low, ctx):
-    """Yield (name, failed) for every post-condition."""
+    """Yield (name, failed, hard).
+
+    HARD rejects the attempt - the facts are wrong. SOFT is logged and served anyway, because
+    requiring every flourish at once fails good tasks.
+    """
     yield "forbidden kink", any(
         k in ctx["forbidden"] and any(w in low for w in words)
-        for k, words in kinks.FORBIDDEN_WORDS.items())
+        for k, words in kinks.FORBIDDEN_WORDS.items()), True
     if ctx["gender"] == "male":
-        yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy"))
+        yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy")), True
     if "cage" in low and not ctx["caged"]:
-        yield "cage not worn", True
+        yield "cage not worn", True, True
     if not ctx["legwear"] and not ctx["travel"]:
-        yield "legwear named", any(w in low for w in LEGWEAR_TELLS)
-    yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH)
-    yield "no voice", not any(w in low for w in PET_NAMES)
-    for kink in ctx["selected"]:
-        words = kinks.KINK_TELLS.get(_bare(kink), ())
-        if words:
-            yield f"kink '{_bare(kink)}' not expressed", not any(w in low for w in words)
+        yield "legwear named", any(w in low for w in LEGWEAR_TELLS), True
+    yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH), True
     if ctx["band"] >= 3:
-        yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS)
+        yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS), True
     # Public sends them somewhere instead of naming a fixture, so the spot check moves down.
     if ctx["public"]:
-        yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS)
-        if ctx["band"] >= 5:
-            yield "no hold at 5", not any(w in low for w in ("held", "hold", "count", "second"))
+        yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS), True
     elif ctx["rung"] >= 2 and ctx["band"] >= COVER_AT_RISK and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
-        yield "no cover named", not named
+        yield "no cover named", not named, True
+
+    # Soft from here down. A task is still a task without them.
+    yield "no voice", not any(w in low for w in PET_NAMES), False
+    for kink in ctx["selected"]:
+        words = _kink_words(kink)
+        if words:
+            yield f"kink '{_bare(kink)}' not expressed", not any(w in low for w in words), False
+    if ctx["public"] and ctx["band"] >= 5:
+        yield "no hold at 5", not any(w in low for w in ("held", "hold", "count", "second")), False
     if ctx["quick"]:
-        yield "phone propped in quick", any(w in low for w in PROP_WORDS)
+        yield "phone propped in quick", any(w in low for w in PROP_WORDS), False
         if not ctx["public"]:
-            yield "two fittings in quick", len(_distinct_fittings(low, ctx["fittings"])) > 1
-        yield "mirror added in quick", any(w in low for w in ("mirror", "glass")) and not ctx["mirror"]
+            yield "two fittings in quick", len(_distinct_fittings(low, ctx["fittings"])) > 1, False
+        yield ("mirror added in quick",
+               any(w in low for w in ("mirror", "glass")) and not ctx["mirror"], False)
         if _sustained(low) and not any(w in low for w in COVER_WORDS + RELOCATE_WORDS):
-            yield "sustained with no cover", True
+            yield "sustained with no cover", True, False
 
 
 def _reconcile(stated, default, location):
@@ -819,8 +848,9 @@ async def generate_task_text(state, session, *, voice, model=None):
         return (_fallback(skin_band, subject, None, spot, public, location),
                 shown, delta, rung)
 
-    selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [],
-                             limit=1 if skin_band <= 1 else MAX_KINKS)
+    # Two kinks is a lot to fit beside a strip, so the top band carries one.
+    limit = 1 if skin_band <= 1 or skin_band >= 5 else MAX_KINKS
+    selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [], limit=limit)
     chosen = _pick_move(skin_band, state, subject, quick, public, alone)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
 
@@ -835,23 +865,26 @@ async def generate_task_text(state, session, *, voice, model=None):
            "mirror": _names_mirror(chosen), "fittings": prof.get("fittings") or [],
            "rung": rung, "no_cover": no_cover, "spot": spot, "public": public}
 
-    failures = []
+    soft = set()
     for attempt in range(1, MAX_ATTEMPTS + 1):
         raw = await venice.chat([{"role": "user", "content": prompt}], voice,
                                 temperature=max(0.6, 0.9 - 0.1 * (attempt - 1)),
-                                model=model or venice.TASK_TEXT_MODEL)
+                                model=model or venice.TEXT_MODEL)
         if not raw:
-            failures.append("empty response")
+            soft.add("empty response")
             continue
         low = raw.lower()
-        failed = [n for n, bad in _checks(low, ctx) if bad]
+        results = list(_checks(low, ctx))
+        hard = [n for n, bad, is_hard in results if bad and is_hard]
+        soft.update(n for n, bad, is_hard in results if bad and not is_hard)
         broke = (contract.guard_interaction(low)
                  or contract.guard_standing(low, who))
         if broke:
-            failed.append(f"contract: {broke}")
+            hard.append(f"contract: {broke}")
         body, setting = _parse(raw)
-        if not failed and body:
-            logger.info(f"task ok on attempt {attempt} at band {band} body {skin_band}")
+        if body and not hard:
+            logger.info(f"task ok on attempt {attempt} at band {band} body {skin_band}"
+                        + (f" (soft: {', '.join(sorted(soft))})" if soft else ""))
             state["task_degraded"] = False
             state["task_failed"] = []
             state["kinks_now"] = [_bare(k) for k in selected]
@@ -861,13 +894,15 @@ async def generate_task_text(state, session, *, voice, model=None):
             if setting:
                 state["recent_settings"] = ((state.get("recent_settings") or []) + [setting])[-8:]
             return body, shown, delta, rung
-        logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
-        failures.extend(failed or ["empty body"])
+        if not body:
+            hard.append("empty body")
+        logger.warning(f"attempt {attempt} failed: {', '.join(hard) or 'nothing'}")
 
-    logger.error(f"task fell back at band {band} body {skin_band}: {'; '.join(failures)}")
+    logger.error(f"task fell back at band {band} body {skin_band}: {'; '.join(sorted(hard))}")
     state["task_degraded"] = True
-    # The fallback carries one kink beat, so "not expressed" on it reads as nonsense. Drop those.
-    state["task_failed"] = sorted({f for f in failures if not f.startswith("kink '")})
+    # The fallback carries a pet name and one kink beat, so accusing it of either is nonsense.
+    state["task_failed"] = sorted({f for f in hard
+                                   if not f.startswith("kink '") and f != "no voice"})
     # A verbal beat is a clause, so it slots into the fallback's sentence. A physical one does not.
     beat_kink = next((k for k in selected if _bare(k) in KINK_VERBAL), None)
     return (_fallback(skin_band, subject, beat_kink, spot, public, location),
