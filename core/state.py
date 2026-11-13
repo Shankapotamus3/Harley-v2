@@ -123,8 +123,8 @@ class Task(Base):
     followup_target = Column(Text, nullable=True)
     blocked_count = Column(Integer, default=0)
     sharpness = Column(Integer, nullable=True)
-    exposure = Column(Integer, default=0)
-    exposure_label = Column(Text, nullable=True)
+    exposure_delta = Column(Integer, default=0)
+    privacy_level = Column(Text, nullable=True)
     kinks_used = Column(Text, nullable=True)
 
 
@@ -161,6 +161,13 @@ class LocationConstraint(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
     times_hit = Column(Integer, default=1)
+
+
+# Old column name -> new. Applied before the add-column pass so data survives a rename.
+_RENAMED = {
+    ("tasks", "exposure"): "exposure_delta",
+    ("tasks", "exposure_label"): "privacy_level",
+}
 
 
 def _url():
@@ -389,13 +396,22 @@ def session_of(state):
 
 
 def ensure_schema():
-    """Add columns that exist in the model but not in the table. Never drops anything."""
+    """Rename known old columns, then add columns the model has and the table lacks."""
     insp = inspect(engine)
     existing = set(insp.get_table_names())
     for table in Base.metadata.sorted_tables:
         if table.name not in existing:
             continue
         have = {c["name"] for c in insp.get_columns(table.name)}
+        for (tbl, old), new in _RENAMED.items():
+            if tbl != table.name or old not in have or new in have:
+                continue
+            logger.warning(f"renaming: {table.name}.{old} -> {new}")
+            with engine.begin() as conn:
+                conn.execute(sqltext(
+                    f'ALTER TABLE {table.name} RENAME COLUMN "{old}" TO "{new}"'))
+            have.discard(old)
+            have.add(new)
         for column in table.columns:
             if column.name in have:
                 continue
@@ -407,7 +423,7 @@ def ensure_schema():
 
 
 def init_db():
-    """Create missing tables, then add missing columns. Safe to call more than once."""
+    """Create missing tables, then bring existing ones up to date. Safe to call twice."""
     global _INITED
     if _INITED:
         return

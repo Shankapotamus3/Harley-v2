@@ -991,7 +991,7 @@ async def _make_task(state, session):
         text = text + tk.degraded_note(state)
     now = datetime.now(timezone.utc)
     task = st.Task(user_id=state.user_id, task_text=text, risk_level=risk, created_at=now,
-                   exposure=delta, exposure_label=privacy.EXPOSURE_LADDER[rung],
+                   exposure_delta=delta, privacy_level=privacy.EXPOSURE_LADDER[rung],
                    kinks_used=", ".join(state.get("kinks_now") or []),
                    expires_at=now + timedelta(minutes=TASK_MINUTES))
     session.add(task)
@@ -1089,20 +1089,19 @@ async def rewards_cmd(update, context):
 
 
 async def complete_callback(update, context):
+    """Clear the buttons so the message is just the task, then ask for the photo."""
     q = update.callback_query
     await q.answer()
-    task_id = int(q.data.split("_", 1)[1])
-    await q.edit_message_text(f"{await _task_text(task_id)}\n\nSend the photo.",
-                              reply_markup=task_keyboard(task_id, get_title()))
+    await q.edit_message_reply_markup(reply_markup=None)
+    await q.message.reply_text("Send the photo.")
 
 
 async def blocked_callback(update, context):
     q = update.callback_query
     await q.answer()
-    task_id = int(q.data.split("_", 1)[1])
     st.get_state(update.effective_user.id)["pending"] = "blocker"
-    await q.edit_message_text(f"{await _task_text(task_id)}\n\nWhat's in the way?",
-                              reply_markup=task_keyboard(task_id, get_title()))
+    await q.edit_message_reply_markup(reply_markup=None)
+    await q.message.reply_text("What's in the way?")
 
 
 async def blocker_input(update, context):
@@ -1148,7 +1147,7 @@ async def blocker_input(update, context):
             await update.effective_message.reply_text(f"Couldn't rework - {err}")
             return
         task.task_text, task.risk_level = new.task_text, new.risk_level
-        task.exposure, task.exposure_label = new.exposure, new.exposure_label
+        task.exposure_delta, task.privacy_level = new.exposure_delta, new.privacy_level
         task.kinks_used = new.kinks_used
         task.verification_attempts, task.followup_target = 0, None
         task.expires_at = new.expires_at
@@ -1174,13 +1173,14 @@ async def mercy_callback(update, context):
         if not task:
             await q.edit_message_text("Nothing pending.")
             return
-        await q.edit_message_text(f"{task.task_text}\n\nFine. Something else...")
+        # The old task stays on screen as a record; the buttons come off so it can't be pressed.
+        await q.edit_message_reply_markup(reply_markup=None)
         new, err = await _make_task(state, session)
         if not new:
             await context.bot.send_message(chat_id=user.id, text=f"Couldn't write one - {err}")
             return
         task.task_text, task.risk_level = new.task_text, new.risk_level
-        task.exposure, task.exposure_label = new.exposure, new.exposure_label
+        task.exposure_delta, task.privacy_level = new.exposure_delta, new.privacy_level
         task.kinks_used = new.kinks_used
         task.verification_attempts, task.followup_target = 0, None
         task.expires_at = new.expires_at
@@ -1208,7 +1208,8 @@ async def giveup_callback(update, context):
             state["points"] = max(0, (state.get("points") or 0) - 5)
             state["streak"] = 0
             session.commit()
-            await q.edit_message_text(f"{task.task_text}\n\nAbandoned. -5.")
+            await q.edit_message_reply_markup(reply_markup=None)
+            await q.message.reply_text("Abandoned. -5.")
     finally:
         session.close()
 
@@ -1216,9 +1217,8 @@ async def giveup_callback(update, context):
 async def retry_callback(update, context):
     q = update.callback_query
     await q.answer()
-    task_id = int(q.data.split("_", 1)[1])
-    await q.edit_message_text(f"{await _task_text(task_id)}\n\nSend the retry.",
-                              reply_markup=task_keyboard(task_id, get_title()))
+    await q.edit_message_reply_markup(reply_markup=None)
+    await q.message.reply_text("Send the retry.")
 
 
 async def verify_override_callback(update, context):
@@ -1271,7 +1271,7 @@ async def handle_photo(update, context):
             session.commit()
             await update.message.reply_text("Expired. /task")
             return
-        public = privacy.exposure_rank(task.exposure_label or "") >= 2
+        public = privacy.exposure_rank(task.privacy_level or "") >= 2
         verdict = await verify.verify_photo(data, task.task_text, task.followup_target,
                                             public=public, worn=tk.worn_line(state))
         if verdict is None:
