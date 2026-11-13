@@ -255,11 +255,21 @@ def main_menu():
     ])
 
 
-def _task_header(risk, intensity, base=None):
+def _task_header(risk, intensity, base=None, ceiling=None):
     label = ui.INTENSITY_LABEL.get(intensity, intensity)
-    if base and base != risk:
-        return f"Risk {risk}/5 (rolled a {base} - {label})\n\n"
+    top = ceiling if ceiling is not None else ui.INTENSITY_SHIFT.get(intensity)
+    if base and top and base != top:
+        return f"Risk {risk}/5 (rolled a {base} of {top} - {label})\n\n"
     return f"Risk {risk}/5 ({label})\n\n"
+
+
+async def _task_text(task_id):
+    session = st.get_session()
+    try:
+        task = session.query(st.Task).filter_by(id=task_id).first()
+        return task.task_text if task else "That one's gone."
+    finally:
+        session.close()
 
 
 def _chat_context(state):
@@ -1006,9 +1016,8 @@ async def issue_task(update, context, label="TASK"):
             await update.effective_message.reply_text(f"Couldn't write that one - {err}")
             return
         _schedule_expiry(context, user.id, task.id)
-        note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
         await update.effective_message.reply_text(
-            f"{label}\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
+            f"{label}\n\n{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
         if random.random() < TASK_PIC_CHANCE:
             try:
@@ -1034,10 +1043,13 @@ async def status_cmd(update, context):
         if not active:
             await update.effective_message.reply_text("Nothing pending. /task")
             return
+        state = st.get_state(update.effective_user.id)
         left = (active.expires_at - datetime.now(timezone.utc)).total_seconds() / 60
         extra = f"\n\nNeeds: {active.followup_target}" if active.followup_target else ""
         await update.effective_message.reply_text(
-            f"{max(0, left):.0f} min left\n\n{active.task_text[:200]}{extra}",
+            f"{max(0, left):.0f} min left\n\n"
+            f"{_task_header(active.risk_level, _intensity(state), state.get('task_base_risk'), state.get('task_ceiling'))}"
+            f"{active.task_text[:200]}{extra}",
             reply_markup=task_keyboard(active.id, get_title()))
     finally:
         session.close()
@@ -1053,20 +1065,20 @@ async def rewards_cmd(update, context):
 
 
 async def complete_callback(update, context):
-    await update.callback_query.answer()
-    await update.callback_query.edit_message_text("Send the photo.")
+    q = update.callback_query
+    await q.answer()
+    task_id = int(q.data.split("_", 1)[1])
+    await q.edit_message_text(f"{await _task_text(task_id)}\n\nSend the photo.",
+                              reply_markup=task_keyboard(task_id, get_title()))
 
 
 async def blocked_callback(update, context):
     q = update.callback_query
     await q.answer()
+    task_id = int(q.data.split("_", 1)[1])
     st.get_state(update.effective_user.id)["pending"] = "blocker"
-    try:
-        await q.edit_message_text("What's in the way?")
-    except Exception:
-        logger.exception("blocked prompt failed")
-        await context.bot.send_message(chat_id=update.effective_user.id,
-                                       text="What's in the way?")
+    await q.edit_message_text(f"{await _task_text(task_id)}\n\nWhat's in the way?",
+                              reply_markup=task_keyboard(task_id, get_title()))
 
 
 async def blocker_input(update, context):
@@ -1119,9 +1131,8 @@ async def blocker_input(update, context):
         task.blocked_count += 1
         new.status = "superseded"
         session.commit()
-        note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
         await update.effective_message.reply_text(
-            f"REWORKED\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
+            f"REWORKED\n\n{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
     finally:
         session.close()
@@ -1139,7 +1150,7 @@ async def mercy_callback(update, context):
         if not task:
             await q.edit_message_text("Nothing pending.")
             return
-        await q.edit_message_text("Fine. Something else...")
+        await q.edit_message_text(f"{task.task_text}\n\nFine. Something else...")
         new, err = await _make_task(state, session)
         if not new:
             await context.bot.send_message(chat_id=user.id, text=f"Couldn't write one - {err}")
@@ -1151,9 +1162,8 @@ async def mercy_callback(update, context):
         task.expires_at = new.expires_at
         new.status = "superseded"
         session.commit()
-        note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
         await context.bot.send_message(chat_id=user.id,
-                                       text=f"NEW\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
+                                       text=f"NEW\n\n{task.task_text}\n\n{TASK_MINUTES} minutes.",
                                        reply_markup=task_keyboard(task.id, get_title()))
     finally:
         session.close()
@@ -1174,14 +1184,17 @@ async def giveup_callback(update, context):
             state["points"] = max(0, (state.get("points") or 0) - 5)
             state["streak"] = 0
             session.commit()
-            await q.edit_message_text("Abandoned. -5.")
+            await q.edit_message_text(f"{task.task_text}\n\nAbandoned. -5.")
     finally:
         session.close()
 
 
 async def retry_callback(update, context):
-    await update.callback_query.answer()
-    await update.callback_query.edit_message_text("Send the retry.")
+    q = update.callback_query
+    await q.answer()
+    task_id = int(q.data.split("_", 1)[1])
+    await q.edit_message_text(f"{await _task_text(task_id)}\n\nSend the retry.",
+                              reply_markup=task_keyboard(task_id, get_title()))
 
 
 async def handle_photo(update, context):
@@ -1416,9 +1429,8 @@ async def scheduled_check(context):
                 minutes=random.randint(state.get("min_interval") or 30,
                                        state.get("max_interval") or 180))
             _schedule_expiry(context, uid, task.id)
-            note = _task_header(task.risk_level, _intensity(state), state.get("task_base_risk"))
             await context.bot.send_message(
-                chat_id=uid, text=f"AUTO\n\n{note}{task.task_text}\n\n{TASK_MINUTES} minutes.",
+                chat_id=uid, text=f"AUTO\n\n{task.task_text}\n\n{TASK_MINUTES} minutes.",
                 reply_markup=task_keyboard(task.id, get_title()))
             await asyncio.sleep(1)
         except Forbidden:

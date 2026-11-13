@@ -14,7 +14,8 @@ Sustained action (edging, holding a pose) is only allowed once cover is named.
 Intensity sets a ceiling, not a slot. The roll is weighted to the top but never exceeds it - a
 brutal mostly hands back 5s, sometimes a 4, and now and then a 2 as a breather. Public never
 changes the band - it scales the number the sub is shown, because the same act is a bigger deal
-in an aisle. Alone gets the deepest move pool, because there is room and nothing coming.
+in an aisle. Alone, the band holds but the body runs ahead: nothing can walk in, so a 1 can
+still take their clothes off.
 
 Column keys are prefixed (kink_exposure). Table keys are bare (exposure). Never mix them.
 """
@@ -46,6 +47,16 @@ DEFAULT_CEILING = 3
 BAND_FALLOFF = 1.0
 # Public multiplies the readout, never the act. A 3 in an aisle reads as a 5.
 PUBLIC_SCALE = 2
+# Alone, the risk is not exposure - nothing can walk in. The body runs two bands ahead.
+ALONE_BODY_OFFSET = 2
+
+# A physical kink needs the body band that exposes its target. Verbal ones are cheap, not free.
+KINK_MIN_BAND = {
+    "kink_spanking": 2, "kink_cbt": 2, "kink_nipple": 2, "kink_gags": 2,
+    "kink_bondage": 2, "kink_marking": 2, "kink_temperature": 2, "kink_sensory": 2,
+    "kink_breathplay": 2, "kink_feminization": 2, "kink_service": 2,
+    "kink_anal": 3, "kink_petplay": 3,
+}
 
 # Categories that actually have a column. The key IS the column name.
 KINKS = [k for k in kinks.KINK_CATEGORIES if k in _PERSIST]
@@ -155,13 +166,13 @@ FEMININE_WORDS = ("dress", "skirt", "blouse", "bra", "heels", "stocking", "tight
                   "corset", "chemise", "nightie", "lingerie", "thong", "panties",
                   "makeup", "hair clip")
 
-# Last resort. {X} is the subject noun, {beat} the kink, {cover} the spot phrase.
+# Last resort. {X} is the subject noun phrase ("the cock" or "it"), {beat} the kink.
 FALLBACKS = {
-    1: "Lift the hem and hold it, puddin' - {beat}. Photo wants the {X} in frame and nothing in the way.",
-    2: "Ease that waistband down and hold it, doll - {beat}. Photo wants the {X} and how far it's gone.",
-    3: "Get it out and hold it clear, sweetheart - {beat}. Photo wants the {X} and the skin either side.",
-    4: "Get {cover}, babe, ease the waistband to mid-thigh and bring the {X} and balls out - {beat}. Photo wants the {X} and the bare arse behind it.",
-    5: "{cover}, doll, and everything out - {beat}. Photo wants the {X}, all of it, and nothing hiding it.",
+    1: "Hook a thumb in the waistband and ease it down an inch, puddin' - {beat}. Photo wants the band and how far it's gone.",
+    2: "Ease that waistband down and hold it, doll - {beat}. Photo wants {X} and how far it's gone.",
+    3: "Get it out and hold it clear, sweetheart - {beat}. Photo wants {X} and the skin either side.",
+    4: "Get {cover}, babe, ease the waistband to mid-thigh and bring {X} out - {beat}. Photo wants {X} and the bare arse behind it.",
+    5: "{cover}, doll, and everything out - {beat}. Photo wants {X}, all of it, and nothing hiding it.",
 }
 
 DEFAULT_BEAT = {
@@ -379,15 +390,15 @@ def _pick_move(band, state, subject, quick=False, public=False, alone=False):
     return random.choice(pool or pool_all)
 
 
-def _select_kinks(yes, okay, recent=()):
-    """One primary, one secondary at most. More than two does not fit three sentences."""
+def _select_kinks(yes, okay, recent=(), limit=MAX_KINKS):
+    """One primary, more only if there is room for them."""
     recent = set(recent)
     yes = [k for k in yes if k not in recent] or list(yes)
     okay = [k for k in okay if k not in recent] or list(okay)
     selected = []
     if yes:
         selected.append(random.choice(yes))
-    for _ in range(MAX_KINKS - len(selected)):
+    for _ in range(limit - len(selected)):
         avail = [k for k in okay if k not in selected]
         if not avail:
             break
@@ -519,7 +530,8 @@ PRIVATE = """- Nobody is about and nothing is coming. Use the room.
   still one action, but the stance can be worth describing.
 - Standing on the bed or kneeling on the sofa is allowed. Furniture is not furniture here.
 - One prop is allowed and encouraged. Say where it came from.
-- Slow is fine. Take the time the Move needs."""
+- Slow is fine. Take the time the Move needs.
+- The band is low because nothing can walk in, not because the act is tame. Clothes can come off."""
 
 
 def _checks(low, ctx):
@@ -608,7 +620,7 @@ def _kink_lines(selected):
 
 
 def _prompt(state, prof, outfit, gender, location, others, baseline, stated, default,
-            rung, band, shown, quick, move, selected, forbidden, who, spot, no_cover,
+            rung, band, skin_band, quick, move, selected, forbidden, who, spot, no_cover,
             chosen, subject, blocker_text):
     level = privacy.EXPOSURE_LADDER[rung]
     body_parts, note = GENDER_GUIDELINES.get(gender, GENDER_GUIDELINES["nonbinary"])
@@ -623,14 +635,14 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
 
     needs_prop = (not quick) and (random.random() < PROP_CHANCE or any(
         _bare(k) in KINK_BEAT for k in selected))
-    must_cover = (rung >= 2 and band >= COVER_AT_RISK and not no_cover and not public)
+    must_cover = (rung >= 2 and skin_band >= COVER_AT_RISK and not no_cover and not public)
     cover_line = f"MUST APPEAR IN THE TASK - get behind {spot}. " if must_cover else ""
     if public and not no_cover:
         cover_line = "MUST APPEAR IN THE TASK - the walk to somewhere quiet comes first. "
 
-    skin_line = f"Move: {chosen}\nSkin cap for band {band}: {SKIN_BY_RISK[band]}"
+    skin_line = f"Move: {chosen}\nSkin cap for band {skin_band}: {SKIN_BY_RISK[skin_band]}"
     if public:
-        skin_line += f"\nPublic ceiling: {PUBLIC_SKIN[band].format(X=subject)}"
+        skin_line += f"\nPublic ceiling: {PUBLIC_SKIN[skin_band].format(X=subject)}"
 
     if quick:
         phone = "in your hand, out of shot - do not mention it"
@@ -665,9 +677,12 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
                  if move else "stays where it is")
 
     if public:
-        risk_line = (f"Risk out here: {shown}/5 - {RISK_LEVELS[shown]}\n"
-                     f"BODY BAND: {band}/5 - {RISK_LEVELS[band]}. Size the action to the band; the "
-                     f"number is only how much of a risk it reads as out here.")
+        risk_line = (f"Risk out here: {band}/5 - {RISK_LEVELS[band]}\n"
+                     f"BODY BAND: {skin_band}/5 - {RISK_LEVELS[skin_band]}. Size the action to the "
+                     f"band; the number is only how much of a risk it reads as out here.")
+    elif others == "alone":
+        risk_line = (f"Risk: {band}/5 - {RISK_LEVELS[band]}, but nobody can walk in, so the body "
+                     f"runs to {skin_band}/5 - {RISK_LEVELS[skin_band]}. Size the action to that.")
     else:
         risk_line = f"Risk: {band}/5 - {RISK_LEVELS[band]}"
 
@@ -770,40 +785,47 @@ async def generate_task_text(state, session, *, voice, model=None):
         ceiling = max(1, ceiling - 1)
     # The ceiling is what he asked for; the roll is what he gets. Anything up to it is fair.
     band = _roll_band(ceiling)
-    # The readout is the lie public tells. The band is what the body is written to.
+    # The readout is the lie public tells. Alone, the body runs ahead of the band.
     shown = min(5, band + (PUBLIC_SCALE if public else 0))
+    skin_band = min(5, band + (ALONE_BODY_OFFSET if alone else 0))
 
     yes = [k for k in KINKS if state.get(k) == "yes"]
     okay = [k for k in KINKS if (state.get(k) or "okay") == "okay"]
     forbidden = [k for k in KINKS if state.get(k) == "no"]
     subject = subject_noun(state, outfit)
     state["task_base_risk"] = band
+    state["task_ceiling"] = ceiling
 
     # Feminization needs something to land on, or the model invents around a neutral outfit.
     if not _feminine(outfit):
         yes = [k for k in yes if k != "kink_feminization"]
         okay = [k for k in okay if k != "kink_feminization"]
 
+    # A physical kink needs the body that exposes its target.
+    yes = [k for k in yes if KINK_MIN_BAND.get(k, 1) <= skin_band]
+    okay = [k for k in okay if KINK_MIN_BAND.get(k, 1) <= skin_band]
+
     if not yes and not okay:
         logger.warning("no kinks available at all - serving fallback")
         state["task_degraded"] = True
         state["task_failed"] = ["no kinks set to okay or yes"]
-        return _fallback(band, subject, None, spot, public), shown, delta, rung
+        return _fallback(skin_band, subject, None, spot, public), shown, delta, rung
 
-    selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [])
-    chosen = _pick_move(band, state, subject, quick, public, alone)
+    selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [],
+                             limit=1 if skin_band <= 1 else MAX_KINKS)
+    chosen = _pick_move(skin_band, state, subject, quick, public, alone)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
-                     default, rung, band, shown, quick, move, selected, forbidden, who, spot,
-                     no_cover, chosen, subject, blocker_text)
+                     default, rung, band, skin_band, quick, move, selected, forbidden, who,
+                     spot, no_cover, chosen, subject, blocker_text)
 
     ctx = {"forbidden": {_bare(k) for k in forbidden}, "gender": gender,
            "caged": "cage" in outfit.lower(),
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
-           "band": band, "selected": selected, "quick": quick, "mirror": _names_mirror(chosen),
-           "fittings": prof.get("fittings") or [], "rung": rung, "no_cover": no_cover,
-           "spot": spot, "public": public}
+           "band": skin_band, "selected": selected, "quick": quick,
+           "mirror": _names_mirror(chosen), "fittings": prof.get("fittings") or [],
+           "rung": rung, "no_cover": no_cover, "spot": spot, "public": public}
 
     failures = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -821,7 +843,7 @@ async def generate_task_text(state, session, *, voice, model=None):
             failed.append(f"contract: {broke}")
         body, setting = _parse(raw)
         if not failed and body:
-            logger.info(f"task ok on attempt {attempt} at band {band}/{ceiling} shown {shown}")
+            logger.info(f"task ok on attempt {attempt} at band {band} body {skin_band}")
             state["task_degraded"] = False
             state["task_failed"] = []
             state["kinks_now"] = [_bare(k) for k in selected]
@@ -834,7 +856,10 @@ async def generate_task_text(state, session, *, voice, model=None):
         logger.warning(f"attempt {attempt} failed: {', '.join(failed) or 'empty body'}")
         failures.extend(failed or ["empty body"])
 
-    logger.error(f"task fell back at band {band}/{ceiling} shown {shown}: {'; '.join(failures)}")
+    logger.error(f"task fell back at band {band} body {skin_band}: {'; '.join(failures)}")
     state["task_degraded"] = True
-    state["task_failed"] = sorted(set(failures))
-    return _fallback(band, subject, selected[0] if selected else None, spot, public), shown, delta, rung
+    # The fallback carries the kink beat, so reporting "not expressed" on it reads as nonsense.
+    hard = [f for f in failures if not f.startswith("kink '")]
+    state["task_failed"] = sorted(set(hard)) or sorted(set(failures))
+    return (_fallback(skin_band, subject, selected[0] if selected else None, spot, public),
+            shown, delta, rung)
