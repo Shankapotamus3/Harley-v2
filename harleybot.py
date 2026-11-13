@@ -1274,13 +1274,14 @@ async def handle_photo(update, context):
             InlineKeyboardButton("Try Again", callback_data=f"retry_{task.id}"),
             InlineKeyboardButton("Give Up", callback_data=f"giveup_{task.id}")]])
         if missing:
-            task.followup_target = missing
-            session.commit()
             parts = framing.split_missing(missing)
             phone_miss = any(p.lower() in framing.SELFIE_INVISIBLE for p in parts)
             body_items = [p for p in parts if not framing.is_scene(p)
                           and p.lower() not in framing.SELFIE_INVISIBLE]
             scene_items = [p for p in parts if framing.is_scene(p)]
+            target = body_items or scene_items
+            task.followup_target = ", ".join(target) if target else None
+            session.commit()
             if phone_miss and framing.needs_mirror(task.task_text):
                 how = "Shoot it in the mirror - phone in frame, aimed at the glass."
             elif body_items and scene_items:

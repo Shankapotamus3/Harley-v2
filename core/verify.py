@@ -11,22 +11,29 @@ MAX_MISSING = 6
 MAX_REASON = 200
 
 FRAMING = """FRAMING: the sub shoots one-handed on the phone's front camera with no mirror unless the
-task names one. The phone is the camera, so it is not in its own shot. One-handed holds, partial
-crops and an out-of-frame second hand are normal."""
+task names one. The phone is the camera, so it is not in its own shot. A hand in frame holding the
+subject is normal and is never a fault. Partial crops and an out-of-frame second hand are normal."""
 
 SETTING = """This was taken somewhere public, so the setting does not matter. Judge only the exposure.
 Ignore the background completely. A corridor, a wall or a crowd never fails a photo on its own."""
 
-FOLLOWUP = """The sub was asked for ONE specific thing after an earlier photo: {target}
+FOLLOWUP = """The sub sent another photo after the last one was rejected. The ONLY thing this photo has to
+prove is:
+{target}
+
 The original task was: {task}
 
-The phone is the camera and is not in the shot unless the task names a mirror. If the list is
-only the phone and there is no mirror, it is satisfied.
+Expect a tight crop of just that. Do not require anything else from the original task - not the
+setting, not the rest of the outfit, not the other body parts.
 
-Judge ONLY whether every item in that list is clearly visible. Ignore everything else about the task.
+Judge ONLY the list above.
 
-- All of them or it fails. One present and one absent is a fail.
-- Cropped out, hidden by a hand, too dark, or partly visible but unclear all count as absent."""
+- All of them or it fails.
+- Cropped out, hidden by a hand, too dark, or partly visible but unclear all count as absent.
+- If they are all clearly visible, the answer is yes, even if the photo is nothing but those.
+
+The phone is the camera and is not in the shot unless the task names a mirror. If the list is only
+the phone and there is no mirror, it is satisfied."""
 
 WHOLE = """Task: {task}
 
@@ -34,34 +41,53 @@ Decide whether this photo proves the task was done.
 
 {FRAMING}
 
+ELEMENTS ARE ONLY TWO KINDS OF THING:
+  a) the body part the task names, and
+  b) the state of the clothing the task asks for - open, down, lifted, off.
+Scene furniture is never an element. A wall, a window, a mirror, a door, a robe hanging open on
+the body, a hand in shot: all of that is the background and cannot fail a photo.
+
 Work in three steps, in order:
 
-1. ELEMENTS: list every element the task requires to be visible - the named body part, the state
-   of the clothing, and anything the final sentence says the photo must show. Comma separated.
-   Do not list the phone. It is the camera.
+1. ELEMENTS: list only the body part and the clothing state. Comma separated. Do not list the
+   phone. Do not list the room.
 2. Check each one against the photo. Partly visible but unclear counts as absent.
-3. All of them or it fails. Two of three elements is a no.
+3. All of them or it fails.
 
-Fail if any element is absent, cropped out, hidden by a hand, in shadow, or still covered.
 Being in the right place is not evidence - the exposure is the evidence. A tight crop is fine as
-long as the element itself is clear."""
+long as the element itself is clear.
+
+IF EVERY ELEMENT IS THERE, THE ANSWER IS YES. A dim shot, a messy frame, a cluttered background
+and a hand in the way of nothing are not reasons to fail. Only fail for absence."""
 
 REPLY = """
 Reply exactly:
-ELEMENTS: <the list you made>
+ELEMENTS: <body part and clothing state only>
 VERIFIED: yes/no
-MISSING: <every absent element, comma separated, or "none">
-REASON: <what you can actually see, five words>"""
+MISSING: <only the elements that are genuinely absent, comma separated, or "none">
+REASON: <one short sentence of what you can actually see>"""
 
 _BULLET = re.compile(r"^[\s>*_#\-\u2022]+")
 _LABEL = r"\s*[:\-\u2013]?\s*"
 _NOTHING = ("none", "n/a", "na", "-", "nothing", "nil", "no", "none.")
+
+# Things that live in the frame but are not the exposure. Never a reason to fail.
+SCENE_NOUNS = ("hand", "hands", "arm", "finger", "thumb", "robe", "towel", "wall", "window",
+               "glass", "mirror", "door", "floor", "curtain", "blind", "light", "phone",
+               "background", "frame", "shot", "photo", "camera", "room", "edge", "side")
+
 
 # Markdown, bullets and header noise all show up in real replies. Strip it before matching.
 def _clean(line):
     line = _BULLET.sub("", line or "")
     line = line.replace("**", "").replace("__", "").replace("`", "")
     return line.strip().strip("*_ ").strip()
+
+
+def _scene_only(parts):
+    """True when every item is furniture rather than body or clothing."""
+    return bool(parts) and all(
+        any(n in p.lower() for n in SCENE_NOUNS) for p in parts)
 
 
 def parse(response):
@@ -83,9 +109,8 @@ def parse(response):
             val = _clean(m.group(1)).rstrip(".")
             if val.lower() not in _NOTHING:
                 parts = [p.strip(" .;:-\u2013") for p in re.split(r"[,;]", val)]
-                missing = ", ".join(p for p in parts if p)[:200] or None
-                if missing:
-                    missing = ", ".join(missing.split(", ")[:MAX_MISSING])
+                parts = [p for p in parts if p]
+                missing = ", ".join(parts[:MAX_MISSING]) or None
             continue
         m = re.match(rf"REASON{_LABEL}(.*)$", line, re.IGNORECASE)
         if m:
@@ -104,6 +129,14 @@ def parse(response):
     # A yes with a list attached is a no - it saw something absent.
     if verified == "yes" and missing:
         verified = "no"
+
+    # Only scene furniture listed? Then nothing about the exposure was missing.
+    if verified == "no" and missing:
+        parts = [p for p in missing.split(", ") if p]
+        if _scene_only(parts):
+            logger.info(f"only scene items listed as missing ({missing}) - passing")
+            verified = "yes"
+
     if verified == "yes":
         missing = None
     return verified, missing, reason

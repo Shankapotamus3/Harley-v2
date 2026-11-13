@@ -13,7 +13,7 @@ RENDER_ATTEMPTS = int(os.environ.get("RENDER_ATTEMPTS", "8"))
 MUSH_BYTES_PER_PX = float(os.environ.get("MUSH_BYTES_PER_PX", "1.0"))
 SHARPNESS_FLOOR = float(os.environ.get("SHARPNESS_FLOOR", "90"))
 MEASURE_EDGE = 1024
-VISION_EDGE = 768
+VISION_EDGE = 1024
 MAX_SIDE = int(os.environ.get("IMAGE_MAX_SIDE", "1920"))
 SHARPEN = os.environ.get("IMAGE_SHARPEN", "1") == "1"
 # Base64 in a JSON body gets big fast, and Telegram caps a document at 50 MB.
