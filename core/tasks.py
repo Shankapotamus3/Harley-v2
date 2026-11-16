@@ -340,6 +340,13 @@ def _relocates(move):
     return bool(move) and any(w in move.lower() for w in OUT_WORDS)
 
 
+def _move_text(item):
+    """Profile moves are (text, target) pairs. Tolerate a bare string too."""
+    if isinstance(item, (list, tuple)) and item:
+        return str(item[0])
+    return str(item)
+
+
 def _names_mirror(move):
     return bool(move) and any(w in move.lower() for w in ("mirror", "glass", "reflection"))
 
@@ -821,7 +828,8 @@ async def generate_task_text(state, session, *, voice, model=None):
     moves = prof.get("moves") or []
     # Another room at home is not exposure. Only the glass or the door out of it counts.
     if at_home and alone:
-        moves = [m for m in moves if any(w in m.lower() for w in HOME_EXPOSURE)]
+        moves = [m for m in moves
+                 if any(w in _move_text(m).lower() for w in HOME_EXPOSURE)]
 
     move, target = None, 0
     if moves and random.random() < EXPOSURE_CHANCE:
@@ -829,7 +837,9 @@ async def generate_task_text(state, session, *, voice, model=None):
             baseline, moves, [b.constraint for b in blockers])
         if at_home and alone:
             # A window is one step - someone could see in. The door is two - you are out.
-            target = min(target, 2 if any(w in move.lower() for w in LEAVE_WORDS) else 1)
+            # target is an absolute rung, so the cap is relative to where they already are.
+            step = 2 if any(w in (move or "").lower() for w in LEAVE_WORDS) else 1
+            target = min(target, privacy.exposure_rank(baseline) + step, 5)
     if intensity in SOFT_INTENSITY and move and random.random() < (
             1.0 if intensity == "soft" else 0.5):
         move, target = None, 0
