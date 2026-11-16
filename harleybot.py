@@ -48,6 +48,8 @@ TASK_PIC_CHANCE = float(os.getenv("TASK_PIC_CHANCE", "0.3"))
 REWARD_POINTS = int(os.getenv("REWARD_POINTS", "200"))
 MAX_BLOCKERS = 3
 TASK_MINUTES = 30
+# A job that fires this late still runs. The default grace is one second.
+EXPIRY_GRACE = 300
 
 # Who is about, mapped straight onto a rung. Company at home only risks interruption.
 PRESENT_PRIVACY = {"alone": "alone", "company": "about", "public": "watched"}
@@ -1000,9 +1002,12 @@ async def _make_task(state, session):
 
 
 def _schedule_expiry(context, user_id, task_id):
+    """The default misfire grace is one second - a late job is dropped without this."""
     if context.job_queue:
-        context.job_queue.run_once(expire_task, when=timedelta(minutes=TASK_MINUTES),
-                                   data={"user_id": user_id, "task_id": task_id})
+        context.job_queue.run_once(
+            expire_task, when=timedelta(minutes=TASK_MINUTES),
+            data={"user_id": user_id, "task_id": task_id},
+            job_kwargs={"misfire_grace_time": EXPIRY_GRACE, "coalesce": True})
 
 
 def _award_completion(state, task, session, now):
@@ -1154,6 +1159,8 @@ async def blocker_input(update, context):
         task.blocked_count += 1
         new.status = "superseded"
         session.commit()
+        # The old expiry job is still pointed at the old time, so add another for the new one.
+        _schedule_expiry(context, user.id, task.id)
         await update.effective_message.reply_text(
             f"REWORKED\n\n{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
@@ -1186,6 +1193,7 @@ async def mercy_callback(update, context):
         task.expires_at = new.expires_at
         new.status = "superseded"
         session.commit()
+        _schedule_expiry(context, user.id, task.id)
         await context.bot.send_message(chat_id=user.id,
                                        text=f"NEW\n\n{task.task_text}\n\n{TASK_MINUTES} minutes.",
                                        reply_markup=task_keyboard(task.id, get_title()))
@@ -1348,13 +1356,13 @@ async def handle_photo(update, context):
         session.close()
 
 
-async def expire_task(context):
-    user_id, task_id = context.job.data["user_id"], context.job.data["task_id"]
+async def _expire_one(context, user_id, task_id):
+    """Expire one task and apply the penalty. Safe to call twice - second is a no-op."""
     session = st.get_session()
     try:
         task = session.query(st.Task).filter_by(id=task_id).first()
         if not task or task.status != "pending":
-            return
+            return False
         task.status = "expired"
         state = st.get_state(user_id)
         state["points"] = max(0, (state.get("points") or 0) - 10)
@@ -1365,10 +1373,17 @@ async def expire_task(context):
             await context.bot.send_message(chat_id=user_id, text="Time's up. -10.")
         except Exception:
             logger.warning(f"expiry notice failed for {user_id}")
+        return True
     except Exception:
-        logger.exception("expire failed")
+        logger.exception(f"expire failed for task {task_id}")
+        return False
     finally:
         session.close()
+
+
+async def expire_task(context):
+    d = context.job.data
+    await _expire_one(context, d["user_id"], d["task_id"])
 
 
 async def avatar_cmd(update, context):
@@ -1443,12 +1458,20 @@ async def scheduled_check(context):
         session.query(st.LocationConstraint).filter(
             st.LocationConstraint.expires_at < now).delete()
         session.commit()
+        # Jobs live in memory and die with a restart, so the table is the only truth.
+        overdue = session.query(st.Task.user_id, st.Task.id).filter(
+            st.Task.status == "pending", st.Task.expires_at < now).all()
+        stale = [(r.user_id, r.id) for r in overdue]
         due = session.query(st.UserState).filter(
             st.UserState.scheduling_enabled == True,
             st.UserState.next_task_time <= now).all()
         ids = [row.user_id for row in due]
     finally:
         session.close()
+
+    for uid, tid in stale:
+        if await _expire_one(context, uid, tid):
+            logger.info(f"expired overdue task {tid} for {uid} by sweep")
 
     for uid in ids:
         session = st.get_session()
