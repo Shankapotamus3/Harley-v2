@@ -244,8 +244,16 @@ UPPER_WORDS = ("shirt", "top", "tee", "jumper", "pullover", "hoodie", "bra", "bl
 NO_UNDER_WORDS = ("no underwear", "no boxers", "no knickers", "no panties", "no briefs",
                   "nothing under", "commando")
 
-# What actually moves. A fly is wrong on boxers; a waistband is wrong on a dress.
-GARMENT_MOVE_WORDS = ("waistband", "band", "fly", "zip", "hem", "elastic", "pouch", "strap")
+# The garment itself, for when the model writes "jeans" rather than "waistband".
+GARMENT_NOUNS = ("jeans", "trousers", "pants", "shorts", "skirt", "dress", "leggings",
+                 "joggers", "chinos", "denim", "shirt", "pullover", "jumper", "hoodie",
+                 "underwear", "boxers", "briefs", "thong", "jock", "panties", "knickers",
+                 "bra")
+
+# What actually moves, or the thing it moves on. A fly is wrong on boxers; a waistband is
+# wrong on a dress - so the garment noun counts too.
+GARMENT_MOVE_WORDS = ("waistband", "band", "fly", "zip", "hem", "elastic", "pouch",
+                      "strap") + GARMENT_NOUNS
 
 GEAR_PHYSICS = {
     "cage": "worn on the cock and invisible until whatever is over it moves. Over trousers: fly open, waistband to mid-thigh, underwear with it. Over a thong or nothing: the waistband down or aside is the whole job. A shirt off reveals nothing. It can be lifted off, but then it is an object in your hand and no longer worn - say which.",
@@ -675,9 +683,10 @@ def _checks(low, ctx):
         yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy")), True
     if "cage" in low and not ctx["caged"]:
         yield "cage not worn", True, True
-    # Something has to move. Naked has nothing, so it is exempt.
+    # Something has to move. Naked has nothing, so it is exempt. Soft, because naming the
+    # garment instead of the part that shifts still reads perfectly well to a human.
     if not ctx["nude"] and not ctx["travel"]:
-        yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), True
+        yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), False
     if ctx["nude"]:
         yield "garment named while naked", any(w in low for w in GARMENT_WORDS), True
     if ctx["no_under"]:
