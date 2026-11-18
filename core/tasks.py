@@ -11,7 +11,11 @@ closing sentence. Each kink carries its own proof line. Where a kink needs somet
 marker, a scarf - the task fetches it first. Only in public is anything gated, because only in
 public is there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid task.
 
-Quick tasks use short single-action moves and may name one fitting, not build around one.
+Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
+has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
+
+Quick tasks use short single-action moves and may name one fitting, not build around one. They
+carry no props, except one worn item when a selected kink needs something on the body.
 Sustained action (edging, holding a pose) is only allowed once cover is named.
 
 Intensity sets a ceiling, not a slot. The roll is weighted to the top but never exceeds it - a
@@ -517,6 +521,14 @@ def _feminine(outfit):
     return any(w in (outfit or "").lower() for w in FEMININE_WORDS)
 
 
+def _nude_kit(outfit):
+    """The one thing still on them when they are otherwise bare. Empty when nothing is."""
+    if not _nude(outfit):
+        return ()
+    low = (outfit or "").lower()
+    return tuple(w for w in GARMENT_NOUNS + ("waistband",) if w in low)
+
+
 def _has_kit(bare, low):
     """Is the thing already on them? Empty word list means never - it has to be fetched."""
     return any(w in low for w in KINK_KIT_WORDS.get(bare, ()))
@@ -527,12 +539,18 @@ def _kink_allowed(kink, *, outfit, public):
 
     In public there is nowhere to fetch from, so only what is already on them or needs no kit
     can be called. Exhibitionism and exposure cost nothing anywhere - a window or a door will do.
+    Naked is the exception: there has to be something for the kink to sit on.
     """
-    if not public:
-        return True
     bare = _bare(kink)
+    nude = _nude(outfit)
     if bare == "feminization":
         return _feminine(outfit)
+    if bare == "roleplay":
+        if nude:
+            return bool(_gear_notes(outfit))
+        return bool(_feminine(outfit) or _has_legwear(outfit) or _gear_notes(outfit))
+    if not public:
+        return True
     if bare == "anal":
         return "plug" in (outfit or "").lower()
     return bare not in PUBLIC_KIT_KINDS
@@ -727,11 +745,18 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - The phone is held, not mentioned. "Phone low" is fine; "prop your phone" is not.
 - A KINK IS ONLY DONE IF IT IS IN THE PHOTOGRAPH. Mentioning it is not doing it. Every kink listed must be visible in the frame and named in the last sentence."""
 
-NUDE = """- THEY ARE ALREADY NAKED. Nothing comes off and nothing moves. Do not name a single garment -
-  no pants, no boxers, no waistband, no fly, no hem. Naming clothes is the commonest mistake here.
+NUDE = """- THEY ARE ALREADY NAKED. Nothing comes off and nothing moves. Nothing is worn, so name no
+  garment at all - no waistband, no fly, no hem, no pocket, no zip, no trousers, no boxers.
+  Describing clothes that are not on them is the commonest mistake here.
 - The Move is a stance: where the feet are, where the hands are, which way they face. Keep it.
 - The band sets how open the stance is, not how much comes off.
 - The body is already the exposure. Say what is in frame, not what is removed."""
+
+NUDE_ONE = """- THEY ARE NAKED APART FROM ONE THING: {items}. That is the only garment in the world. Name it
+  if the kink needs it. Never name anything else - no second garment, no fly on something that
+  is not there.
+- Nothing else comes off. The Move is a stance: feet, hands, which way they face. Keep it.
+- The band sets how open the stance is, not how much comes off."""
 
 PLAIN = """- NO KINK THIS TIME. Do not invent one, do not namecheck one, do not hint at one. This is a
   plain one: the body, the frame, the place. Harley still sounds like Harley, but nothing
@@ -804,7 +829,12 @@ def _checks(low, ctx):
     if not ctx["nude"] and not ctx["travel"]:
         yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), False
     if ctx["nude"]:
-        yield "garment named while naked", any(w in low for w in GARMENT_WORDS), True
+        # Only garments that are not on them are wrong. A thong they are wearing is fine.
+        if ctx["nude_kit"]:
+            yield ("garment named while naked",
+                   any(w in low for w in GARMENT_NOUNS if w not in ctx["nude_kit"]), True)
+        else:
+            yield "garment named while naked", any(w in low for w in GARMENT_WORDS), True
     if ctx["no_under"]:
         yield "underwear named with none worn", any(w in low for w in UNDERWEAR_WORDS), True
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH), True
@@ -943,6 +973,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     nude = _nude(outfit)
     under_only = _underwear_only(outfit)
     no_under = _no_underwear(outfit)
+    nude_kit = _nude_kit(outfit)
     relocating = _relocates(move) or _relocates(chosen)
     public = others == "public"
     kink_lines = _kink_lines(selected, outfit, public)
@@ -974,6 +1005,13 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         setting_prompt = "SETTING: <how out of the way, 2-4 words>"
         order = ("1. Get out of the main flow. Anywhere will do - do not go looking for a "
                  "particular fixture.\n2. Write the task around the Move line and nothing else.")
+        # A worn item is not a prop. A kink that needs one still gets it on a quick task.
+        kit_need = [KINK_KIT[_bare(k)] for k in selected
+                    if _bare(k) in KINK_KIT
+                    and not _has_kit(_bare(k), (outfit or "").lower())]
+        if kit_need:
+            branch += ("\n- The no-props rule bends for the kink: one worn item is allowed. "
+                       f"Get it first - {'; '.join(kit_need)}.")
     else:
         phone = ("propped - both hands free, say what in three words" if needs_prop
                  else "in your hand, out of shot - do not mention it")
@@ -994,7 +1032,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     elif others == "alone":
         branch = branch + "\n" + PRIVATE
     if nude:
-        branch = NUDE + "\n" + branch
+        branch = (NUDE_ONE.format(items=", ".join(nude_kit)) if nude_kit else NUDE) + "\n" + branch
     if not selected:
         branch = PLAIN + "\n" + branch
 
@@ -1011,7 +1049,9 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     else:
         risk_line = f"Risk: {band}/5 - {RISK_LEVELS[band]}"
 
-    if nude:
+    if nude_kit:
+        lower_line = (f"Only {', '.join(nude_kit)} is on them - nothing else exists.\n")
+    elif nude:
         lower_line = ("They are wearing nothing. No waistband, no fly, no pocket, no hem - "
                       "no garment of any kind to name.\n")
     elif under_only:
@@ -1091,6 +1131,7 @@ async def generate_task_text(state, session, *, voice, model=None):
     nude = _nude(outfit)
     under_only = _underwear_only(outfit)
     no_under = _no_underwear(outfit)
+    nude_kit = _nude_kit(outfit)
     # Only public has a crowd. Anything else keeps its own rules.
     crowd = (state.get("crowd") or "some") if public else ""
 
@@ -1186,6 +1227,7 @@ async def generate_task_text(state, session, *, voice, model=None):
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "band": skin_band, "selected": selected, "quick": quick, "nude": nude,
            "under_only": under_only, "no_under": no_under, "cover_at": cover_at,
+           "nude_kit": nude_kit,
            "mirror": _names_mirror(chosen), "fittings": prof.get("fittings") or [],
            "rung": rung, "no_cover": no_cover, "spot": spot, "public": public, "photo": ""}
 
