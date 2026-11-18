@@ -8,9 +8,9 @@ Checks are HARD (rejects the attempt) or SOFT (logged, served anyway).
 
 A kink has to be IN THE FRAME the task describes - not namechecked, not implied, but named in
 the closing sentence that says what the shot must show. Each kink carries its own proof line.
-Where a kink needs something - ice, a marker, a scarf - the task fetches it first. Only in public
-is anything gated, because only in public is there nowhere to get it from. Some tasks carry no
-kink; a plain strip is a valid task.
+Where a kink needs something - ice, a marker, a scarf - the task fetches it first, and only ONE
+object is ever fetched per task. Only in public is anything gated, because only in public is
+there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid task.
 
 Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
 has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
@@ -536,6 +536,11 @@ def _has_kit(bare, low):
     return any(w in low for w in KINK_KIT_WORDS.get(bare, ()))
 
 
+def _needs_fetch(bare, low):
+    """A kink that needs an object which is not on them."""
+    return bare in KINK_KIT and not _has_kit(bare, low)
+
+
 def _kink_allowed(kink, *, outfit, public):
     """At home everything is a drawer away, so nothing is gated.
 
@@ -556,6 +561,23 @@ def _kink_allowed(kink, *, outfit, public):
     if bare == "anal":
         return "plug" in (outfit or "").lower()
     return bare not in PUBLIC_KIT_KINDS
+
+
+def _one_fetch(selected, outfit):
+    """One fetched object per task. Two turns three sentences into a shopping trip.
+
+    The first kit kink keeps its place - it is the primary. Later ones are dropped, so the
+    second slot goes to a kink that needs nothing.
+    """
+    low = (outfit or "").lower()
+    kept, used = [], False
+    for kink in selected:
+        needs = _needs_fetch(_bare(kink), low)
+        if needs and used:
+            continue
+        used = used or needs
+        kept.append(kink)
+    return kept
 
 
 def _photo_clause(text):
@@ -835,10 +857,12 @@ def _checks(low, ctx):
     if not ctx["nude"] and not ctx["travel"]:
         yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), False
     if ctx["nude"]:
-        # Only garments that are not on them are wrong. A thong they are wearing is fine.
-        if ctx["nude_kit"]:
+        # Only garments that are not on them are wrong. A thong they are wearing is fine, and
+        # so is anything fetched for the kink.
+        allowed = set(ctx["nude_kit"]) | ctx["fetched"]
+        if allowed:
             yield ("garment named while naked",
-                   any(w in low for w in GARMENT_NOUNS if w not in ctx["nude_kit"]), True)
+                   any(w in low for w in GARMENT_NOUNS if w not in allowed), True)
         else:
             yield "garment named while naked", any(w in low for w in GARMENT_WORDS), True
     if ctx["no_under"]:
@@ -990,6 +1014,12 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     if others == "kids":
         present += ", and children may be about"
 
+    # Gear physics for anything worn, plus anything being fetched for the kink.
+    low = (outfit or "").lower()
+    fetched_gear = " / ".join(GEAR_PHYSICS[_bare(k)] for k in selected
+                              if _bare(k) in GEAR_PHYSICS and _needs_fetch(_bare(k), low))
+    gear_text = " / ".join(x for x in (_gear_notes(outfit), fetched_gear) if x) or "nothing special"
+
     needs_prop = (not quick) and (random.random() < PROP_CHANCE or any(
         _bare(k) in KINK_BEAT for k in selected))
     must_cover = (rung >= 2 and skin_band >= cover_at and not no_cover and not public)
@@ -1013,9 +1043,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         order = ("1. Get out of the main flow. Anywhere will do - do not go looking for a "
                  "particular fixture.\n2. Write the task around the Move line and nothing else.")
         # A worn item is not a prop. A kink that needs one still gets it on a quick task.
-        kit_need = [KINK_KIT[_bare(k)] for k in selected
-                    if _bare(k) in KINK_KIT
-                    and not _has_kit(_bare(k), (outfit or "").lower())]
+        kit_need = [KINK_KIT[_bare(k)] for k in selected if _needs_fetch(_bare(k), low)]
         if kit_need:
             branch += ("\n- The no-props rule bends for the kink: one worn item is allowed. "
                        f"Get it first - {'; '.join(kit_need)}.")
@@ -1100,7 +1128,7 @@ Cover (required): {cover_line}{cover}
 {skin_line}
 Phone: {phone}
 Wearing: {outfit}
-{lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, rung, relocating, public)}Gear physics - obey these: {_gear_notes(outfit) or "nothing special"}
+{lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, rung, relocating, public)}Gear physics - obey these: {gear_text}
 {anatomy_text}
 DESIRED: {desired_text}
 {use_text}{kink_lines}
@@ -1222,6 +1250,7 @@ async def generate_task_text(state, session, *, voice, model=None):
         selected = []
     else:
         selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [], limit=limit)
+        selected = _one_fetch(selected, outfit)
     chosen = _pick_move(skin_band, state, subject, quick, public, alone, nude, under_only)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
 
@@ -1229,12 +1258,18 @@ async def generate_task_text(state, session, *, voice, model=None):
                      default, rung, band, skin_band, quick, move, selected, forbidden, who,
                      spot, no_cover, chosen, subject, blocker_text, crowd, cover_at)
 
+    # Anything fetched counts as present, so it is not accused of being an invented garment.
+    fetched = set()
+    for k in selected:
+        if _needs_fetch(_bare(k), (outfit or "").lower()):
+            fetched |= set(KINK_KIT_WORDS.get(_bare(k), ())) | {_bare(k)}
+
     ctx = {"forbidden": {_bare(k) for k in forbidden}, "gender": gender,
            "caged": "cage" in outfit.lower(),
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "band": skin_band, "selected": selected, "quick": quick, "nude": nude,
            "under_only": under_only, "no_under": no_under, "cover_at": cover_at,
-           "nude_kit": nude_kit,
+           "nude_kit": nude_kit, "fetched": fetched,
            "mirror": _names_mirror(chosen), "fittings": prof.get("fittings") or [],
            "rung": rung, "no_cover": no_cover, "spot": spot, "public": public, "photo": ""}
 
