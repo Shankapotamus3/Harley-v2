@@ -14,6 +14,8 @@ there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid
 
 Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
 has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
+Naked also drops the exposure kink, because the body is already the exposure and at the top band
+it would eat the only kink slot to say nothing.
 
 Quick tasks use short single-action moves and may name one fitting, not build around one. They
 carry no props, except one worn item when a selected kink needs something on the body.
@@ -108,7 +110,7 @@ KINK_PROOF = {
     "feminization": ("knicker", "panties", "skirt", "bra", "heels", "dress", "blouse",
                      "stocking"),
     "service": ("held", "holding", "hold", "in your hand", "brought", "fetched", "held up"),
-    "exposure": ("bare", "naked", "skin"),
+    "exposure": ("bare", "naked", "skin", "exposed", "on show", "waistband", "out over"),
     "exhibitionism": ("people", "someone", "aisle", "room", "behind you", "passing",
                       "glass", "window", "door", "street"),
     "humiliation": ("ridiculous", "silly", "whole of you", "full length"),
@@ -545,11 +547,14 @@ def _kink_allowed(kink, *, outfit, public):
     """At home everything is a drawer away, so nothing is gated.
 
     In public there is nowhere to fetch from, so only what is already on them or needs no kit
-    can be called. Exhibitionism and exposure cost nothing anywhere - a window or a door will do.
-    Naked is the exception: there has to be something for the kink to sit on.
+    can be called. Exhibitionism costs nothing anywhere - a window or a door will do. Naked is
+    the exception both ways: there has to be something for the kink to sit on, and exposure is
+    already spent by being naked at all.
     """
     bare = _bare(kink)
     nude = _nude(outfit)
+    if bare == "exposure":
+        return not nude
     if bare == "feminization":
         return _feminine(outfit)
     if bare == "roleplay":
