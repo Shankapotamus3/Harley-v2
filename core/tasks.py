@@ -6,10 +6,11 @@ legwear when there is none, no cover where cover is the point - not for missing 
 A task with no pet name is still a task; a task naming a pussy on a male sub is not.
 Checks are HARD (rejects the attempt) or SOFT (logged, served anyway).
 
-A kink has to be IN THE PHOTOGRAPH. Not namechecked, not implied - in frame, and named in the
-closing sentence. Each kink carries its own proof line. Where a kink needs something - ice, a
-marker, a scarf - the task fetches it first. Only in public is anything gated, because only in
-public is there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid task.
+A kink has to be IN THE FRAME the task describes - not namechecked, not implied, but named in
+the closing sentence that says what the shot must show. Each kink carries its own proof line.
+Where a kink needs something - ice, a marker, a scarf - the task fetches it first. Only in public
+is anything gated, because only in public is there nowhere to get it from. Some tasks carry no
+kink; a plain strip is a valid task.
 
 Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
 has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
@@ -88,24 +89,25 @@ KINK_MIN_BAND = {
     "kink_anal": 3, "kink_petplay": 3,
 }
 
-# What has to be IN FRAME for the kink to count as done. Any one of these satisfies it.
+# What has to be IN FRAME for the kink to count as done. Any one of these satisfies it, so the
+# lists carry both the verb forms the moves use and the nouns the object is called.
 # The prompt states these verbatim, so a task that misses them is a fact error, not style.
 KINK_PROOF = {
-    "spanking": ("red", "smacked", "hand raised", "hand on the arse"),
-    "cbt": ("squeez", "pulling", "pulled", "hand on the balls"),
+    "spanking": ("red", "smacked", "hand raised", "hand on the arse", "struck"),
+    "cbt": ("squeez", "pull", "hand on the balls", "balls in one hand"),
     "nipple": ("pinch", "nipple"),
-    "temperature": ("ice", "cold", "frozen"),
-    "marking": ("written", "marker", "scrawled", "the word"),
-    "gags": ("gag", "in the mouth", "muffled"),
-    "bondage": ("tied", "bound", "rope", "cuffed", "wrist"),
+    "temperature": ("ice", "cold", "frozen", "ice cube"),
+    "marking": ("written", "write", "marker", "scrawled", "the word"),
+    "gags": ("gag", "in the mouth", "mouth", "muffled", "filled"),
+    "bondage": ("tied", "tie", "bound", "rope", "cuffed", "wrist", "behind your back"),
     "sensory": ("blindfold", "eyes shut", "eyes closed"),
-    "breathplay": ("breath", "holding it", "the count"),
-    "edging": ("edge", "stopped", "just short"),
+    "breathplay": ("breath", "held", "holding it", "the count", "counting"),
+    "edging": ("edge", "stopped", "just short", "hand on"),
     "anal": ("plug", "base", "seated"),
-    "petplay": ("all fours", "hands and knees", "face low", "crawl"),
+    "petplay": ("all fours", "hands and knees", "face low", "crawl", "kneeling"),
     "feminization": ("knicker", "panties", "skirt", "bra", "heels", "dress", "blouse",
                      "stocking"),
-    "service": ("holding", "fetched", "brought"),
+    "service": ("held", "holding", "hold", "in your hand", "brought", "fetched", "held up"),
     "exposure": ("bare", "naked", "skin"),
     "exhibitionism": ("people", "someone", "aisle", "room", "behind you", "passing",
                       "glass", "window", "door", "street"),
@@ -237,7 +239,7 @@ KINK_BEAT = {
     "edging": "worked to the edge and stopped",
     "petplay": "on all fours, face low",
     "feminization": "something feminine actually worn",
-    "service": "something fetched and held for her",
+    "service": "something fetched and held up for her",
 }
 
 KINK_VERBAL = {
@@ -557,7 +559,11 @@ def _kink_allowed(kink, *, outfit, public):
 
 
 def _photo_clause(text):
-    """The closing proof sentence. Kinks are judged against this, not the whole task."""
+    """The closing sentence that says what the shot must show.
+
+    This is what a kink is judged against - the frame, not the action sentence. Nothing has been
+    photographed yet at this point, so a miss here is about the wording, not a real picture.
+    """
     low = (text or "").lower()
     i = low.rfind("photo")
     if i >= 0:
@@ -861,7 +867,8 @@ def _checks(low, ctx):
         yield "no hold at 5", not any(w in low for w in ("held", "hold", "count", "second")), False
 
     # Kinks. A kink has to be in the frame, not just in the sentence - so it is judged against
-    # the photo clause. Being merely mentioned is a soft miss; being absent from the frame is not.
+    # the closing proof sentence. Being merely mentioned is a soft miss; being absent from the
+    # frame description is not, and that is about the wording, not a photo that was never sent.
     for kink in ctx["selected"]:
         bare = _bare(kink)
         words = _kink_words(kink)
@@ -869,7 +876,7 @@ def _checks(low, ctx):
             yield f"kink '{bare}' not mentioned", not any(w in low for w in words), False
         proof = KINK_PROOF.get(bare)
         if proof:
-            yield f"kink '{bare}' not in the photo", not any(
+            yield f"kink '{bare}' not shown", not any(
                 w in ctx["photo"] for w in proof), True
 
 
@@ -927,7 +934,7 @@ def _crowd_line(crowd, public):
 
 
 def _kink_lines(selected, outfit, public):
-    """One line per kink, with the proof it must show and the kit to fetch for it.
+    """One line per kink, with the proof the closing sentence must carry.
 
     The proof is what gets checked. The kit is what makes the kink possible at all - most of it
     is a drawer or a freezer away, so the task goes and gets it rather than ducking the kink.
@@ -942,7 +949,7 @@ def _kink_lines(selected, outfit, public):
         line = f"- {bare.upper()}"
         proof = KINK_PROOF.get(bare)
         if proof:
-            line += f" - the photo must show: {', '.join(proof[:3])}."
+            line += f" - the last sentence must show: {', '.join(proof[:3])}."
         beat = KINK_BEAT.get(bare)
         if beat:
             line += f" Do it like this: {beat}."
@@ -1113,7 +1120,7 @@ Work in this order:
 Rules:
 {rules}
 
-Reply exactly, once:
+Reply exactly once:
 TASK: <the task>
 {setting_prompt}
 EXPOSURE: <alone|caught|about|watched>"""
