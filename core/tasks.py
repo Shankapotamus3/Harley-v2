@@ -12,10 +12,17 @@ Where a kink needs something - ice, a marker, a scarf - the task fetches it firs
 object is ever fetched per task. Only in public is anything gated, because only in public is
 there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid task.
 
+The band paces the strip, not the kinks. When the Move is a stance - naked or underwear only -
+there is no strip to describe, so the kink limit stays open at any band. The one-object limit
+only applies where the band really is a one-garment reveal.
+
+Home with nobody in is the loosest setting there is. Nothing can walk in, so the body runs two
+bands ahead, the kink floor is ignored, plain tasks are rarer, and the band stops rationing.
+Everywhere else the band still has to reach what a kink needs.
+
 Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
 has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
-Naked also drops the exposure kink, because the body is already the exposure and at the top band
-it would eat the only kink slot to say nothing.
+Naked also drops the exposure kink, because the body is already the exposure.
 
 Quick tasks use short single-action moves and may name one fitting, not build around one. They
 carry no props, except one worn item when a selected kink needs something on the body.
@@ -60,6 +67,10 @@ MAX_ATTEMPTS = 3
 RECENT_KINKS = 12
 SOFT_INTENSITY = ("soft", "gentle")
 MAX_KINKS = 2
+# Alone, plain tasks are half as likely - there is nobody to perform for, so the kink is the point.
+ALONE_PLAIN_SCALE = 0.5
+# At and above this body band, no object is fetched while the kink limit is one.
+NO_FETCH_BAND = 5
 
 # The ceiling each intensity allows. The roll below never exceeds it.
 INTENSITY_CEILING = {"soft": 1, "gentle": 2, "standard": 3, "harsh": 4, "brutal": 5}
@@ -84,6 +95,7 @@ CROWD_SHIFT = {"few": 1, "some": 0, "many": -1}
 COVER_AT_CROWD = 3
 
 # A physical kink needs the body band that exposes its target. Verbal ones are cheap, not free.
+# Alone at home this floor is skipped - the body is already two bands ahead and nothing is coming.
 KINK_MIN_BAND = {
     "kink_spanking": 2, "kink_cbt": 2, "kink_nipple": 2, "kink_gags": 2,
     "kink_bondage": 2, "kink_marking": 2, "kink_temperature": 2, "kink_sensory": 2,
@@ -109,7 +121,8 @@ KINK_PROOF = {
     "petplay": ("all fours", "hands and knees", "face low", "crawl", "kneeling"),
     "feminization": ("knicker", "panties", "skirt", "bra", "heels", "dress", "blouse",
                      "stocking"),
-    "service": ("held", "holding", "hold", "in your hand", "brought", "fetched", "held up"),
+    "service": ("held", "holding", "hold", "in your hand", "brought", "fetched", "held up",
+                "beside"),
     "exposure": ("bare", "naked", "skin", "exposed", "on show", "waistband", "out over"),
     "exhibitionism": ("people", "someone", "aisle", "room", "behind you", "passing",
                       "glass", "window", "door", "street"),
@@ -134,9 +147,9 @@ KINK_KIT = {
     "roleplay": "one item that says the role - a collar, an apron, a heel",
 }
 
-# Words that mean the kit is already on them, so it does not need fetching.
+# Words that mean the kit is already on them or already fetched, so it is not an invented garment.
 KINK_KIT_WORDS = {
-    "temperature": ("ice", "cold", "frozen"),
+    "temperature": ("ice", "cold", "frozen", "can", "glass"),
     "marking": ("marker", "pen"),
     "gags": ("scarf", "tie", "sock"),
     "bondage": ("belt", "rope", "cord", "scarf", "cuff"),
@@ -144,8 +157,8 @@ KINK_KIT_WORDS = {
     "anal": ("plug",),
     "feminization": ("dress", "skirt", "blouse", "bra", "heels", "stocking", "tights",
                      "lingerie", "thong", "panties", "knickers", "corset", "chemise"),
-    "service": (),
-    "roleplay": (),
+    "service": ("shoe", "glass", "brush", "cup", "book", "belt", "heel"),
+    "roleplay": ("collar", "apron", "heel"),
 }
 
 # Out in public there is nowhere to fetch from, so these only work if they are already on them.
@@ -241,7 +254,7 @@ KINK_BEAT = {
     "edging": "worked to the edge and stopped",
     "petplay": "on all fours, face low",
     "feminization": "something feminine actually worn",
-    "service": "something fetched and held up for her",
+    "service": "something fetched and held up beside the body, clearly in shot",
 }
 
 KINK_VERBAL = {
@@ -821,7 +834,8 @@ PRIVATE = """- Nobody is about and nothing is coming. Use the room.
 - Standing on the bed or kneeling on the sofa is allowed. Furniture is not furniture here.
 - One prop is allowed and encouraged. Say where it came from.
 - Slow is fine. Take the time the Move needs.
-- The band is low because nothing can walk in, not because the act is tame. Clothes can come off."""
+- The band is low because nothing can walk in, not because the act is tame. Clothes can come off.
+- Nothing is rationed here. Take every kink on the list and land it."""
 
 
 # Words in a beat line that appear in almost every task, so matching them proves nothing.
@@ -863,13 +877,13 @@ def _checks(low, ctx):
         yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), False
     if ctx["nude"]:
         # Only garments that are not on them are wrong. A thong they are wearing is fine, and
-        # so is anything fetched for the kink.
+        # so is anything fetched for the kink. Soft - a stray garment word is not worth a retry.
         allowed = set(ctx["nude_kit"]) | ctx["fetched"]
         if allowed:
             yield ("garment named while naked",
-                   any(w in low for w in GARMENT_NOUNS if w not in allowed), True)
+                   any(w in low for w in GARMENT_NOUNS if w not in allowed), False)
         else:
-            yield "garment named while naked", any(w in low for w in GARMENT_WORDS), True
+            yield "garment named while naked", any(w in low for w in GARMENT_WORDS), False
     if ctx["no_under"]:
         yield "underwear named with none worn", any(w in low for w in UNDERWEAR_WORDS), True
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH), True
@@ -1237,17 +1251,30 @@ async def generate_task_text(state, session, *, voice, model=None):
     state["task_base_risk"] = band
     state["task_ceiling"] = ceiling
 
-    # A physical kink needs the body that exposes its target.
-    yes = [k for k in yes if KINK_MIN_BAND.get(k, 1) <= skin_band]
-    okay = [k for k in okay if KINK_MIN_BAND.get(k, 1) <= skin_band]
-    # At home anything can be fetched, so nothing else is gated. In public there is nowhere to
-    # fetch from, so only what is already on them or needs no kit survives.
+    # A physical kink needs the body that exposes its target - but alone at home the body is
+    # already two bands ahead and nothing is coming, so the floor is skipped entirely.
+    if not alone:
+        yes = [k for k in yes if KINK_MIN_BAND.get(k, 1) <= skin_band]
+        okay = [k for k in okay if KINK_MIN_BAND.get(k, 1) <= skin_band]
+    # In public there is nowhere to fetch from, so only what is already on them or needs no kit
+    # survives. Everywhere else anything can be got.
     yes = [k for k in yes if _kink_allowed(k, outfit=outfit, public=public)]
     okay = [k for k in okay if _kink_allowed(k, outfit=outfit, public=public)]
 
-    # Two kinks is a lot to fit beside a strip, so the top band carries one.
-    limit = 1 if skin_band <= 1 or skin_band >= 5 else MAX_KINKS
+    # The band paces the strip, not the kinks. A stance has no strip to describe, so the limit
+    # stays open. Where the band really is a one-garment reveal, it holds at one.
+    stance = nude or under_only
+    limit = MAX_KINKS if stance else (1 if skin_band <= 1 or skin_band >= 5 else MAX_KINKS)
+    # With only one slot and no strip, a fetched object would be the whole task. Prefer free.
+    if limit == 1 and skin_band >= NO_FETCH_BAND:
+        free_yes = [k for k in yes if not _needs_fetch(_bare(k), (outfit or "").lower())]
+        free_okay = [k for k in okay if not _needs_fetch(_bare(k), (outfit or "").lower())]
+        if free_yes or free_okay:
+            yes, okay = free_yes, free_okay
+
     plain_chance = PLAIN_CHANCE + (0.25 if skin_band <= 1 else 0.0)
+    if alone:
+        plain_chance *= ALONE_PLAIN_SCALE
     if not yes and not okay:
         logger.info("no kink fits here - plain task")
         selected = []
