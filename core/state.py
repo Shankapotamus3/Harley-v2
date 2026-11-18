@@ -55,6 +55,7 @@ class UserState(Base):
     history = Column(Text, default=None)
     context_alone = Column(Boolean, default=True)
     context_others = Column(String(100), default=None)
+    crowd = Column(String(10), default=None)
     context_privacy = Column(String(20), default=None)
     risk_level = Column(Integer, default=5)
     intensity = Column(String(20), default="standard")
@@ -213,6 +214,7 @@ _PERSIST = {
     "scheduling_enabled": "scheduling_enabled", "next_task_time": "next_task_time",
     "min_interval": "min_interval", "max_interval": "max_interval",
     "context_others": "context_others", "context_alone": "context_alone",
+    "crowd": "crowd",
     "avatar_gender": "avatar_gender", "avatar_race": "avatar_race",
     "avatar_build": "avatar_build", "avatar_hair": "avatar_hair",
     "avatar_genital_size": "avatar_genital_size",

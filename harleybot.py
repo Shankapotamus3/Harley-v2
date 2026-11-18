@@ -212,6 +212,11 @@ def present_keyboard():
                                  for k, label in ui.PRESENT_OPTIONS.items()])
 
 
+def crowd_keyboard():
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"crowd_{k}")]
+                                 for k, label in tk.CROWD_OPTIONS.items()])
+
+
 def privacy_keyboard(selected=None):
     rows = []
     for index, (key, short, _) in enumerate(privacy.PRIVACY_LEVELS, start=1):
@@ -291,6 +296,9 @@ def _chat_context(state):
         bits.append(f"Detail: {state['location_notes']}")
     if state.get("context_others"):
         bits.append(f"Who's about: {state['context_others']}")
+    if _is_public(state) and state.get("crowd"):
+        bits.append(f"Crowd: {tk.CROWD_OPTIONS.get(state['crowd'], state['crowd'])} "
+                    f"({tk.CROWD_DESC.get(state['crowd'], '')})")
     worn = tk.worn_line(state)
     if worn and worn != tk.FALLBACK_OUTFIT:
         bits.append(f"They are wearing: {worn}")
@@ -492,6 +500,10 @@ async def custom_input(update, context):
         state["pending"] = None
         await _after_slot(update, user.id)
         return
+    if pending in ("crowd", "slot_crowd"):
+        await msg.reply_text("Tap one - few, scattered or busy.",
+                             reply_markup=crowd_keyboard())
+        return
     if pending == "interval":
         parts = msg.text.strip().lower().split()
         if len(parts) != 2:
@@ -573,6 +585,7 @@ async def settings_cmd(update, context):
         f"location: {state.get('location') or 'unset'}\n"
         f"detail: {state.get('location_notes') or 'unset'}\n"
         f"who's about: {state.get('context_others') or 'unset'}\n"
+        f"crowd: {tk.CROWD_OPTIONS.get(state.get('crowd') or '', 'unset')}\n"
         f"task pic chance: {TASK_PIC_CHANCE}\n"
         f"reward at: {REWARD_POINTS} pts\n"
         f"points: {state.get('points') or 0} streak: {state.get('streak') or 0}",
@@ -667,18 +680,50 @@ async def present_callback(update, context):
     if kind not in ui.PRESENT_OPTIONS:
         await q.edit_message_text("Unknown.")
         return
+    was_slot = (state.get("pending") or "").startswith("slot_")
     location = state.get("location") or ""
     state["context_others"] = kind
     state["context_alone"] = (kind == "alone")
     state["privacy"] = _privacy_for_present(kind, location)
     state["pending"] = None
-    note = " - the risk number will read two higher out here." if kind == "public" else "."
+    # Only public reads a crowd count, so only public asks for one.
+    if kind == "public":
+        state["pending"] = "slot_crowd" if was_slot else "crowd"
+        await q.edit_message_text(
+            f"{ui.PRESENT_OPTIONS[kind]}. How many people are about?",
+            reply_markup=crowd_keyboard())
+        return
+    state["crowd"] = None
     await q.edit_message_text(
-        f"{ui.PRESENT_OPTIONS[kind]} - cover: {privacy.PRIVACY_LABELS[state['privacy']]}{note}\n\n"
+        f"{ui.PRESENT_OPTIONS[kind]} - cover: {privacy.PRIVACY_LABELS[state['privacy']]}.\n\n"
         f"{location}\n\n/task when ready.",
         reply_markup=InlineKeyboardMarkup(
             [[InlineKeyboardButton("Clear", callback_data="loc_clear")]]))
     await _after_slot(update, user.id)
+
+
+async def crowd_callback(update, context):
+    q = update.callback_query
+    await q.answer()
+    user = update.effective_user
+    state = st.get_state(user.id)
+    kind = q.data.split("_", 1)[1]
+    if kind not in tk.CROWD_OPTIONS:
+        await q.edit_message_text("Unknown.")
+        return
+    was_slot = (state.get("pending") or "") == "slot_crowd"
+    state["crowd"] = kind
+    # A thin crowd is not people looking. Only a busy place earns the top rung.
+    state["privacy"] = "watched" if kind == "many" else "about"
+    state["pending"] = None
+    await q.edit_message_text(
+        f"{tk.CROWD_OPTIONS[kind]} - cover: {privacy.PRIVACY_LABELS[state['privacy']]}. "
+        f"The risk number reads two higher out here either way.\n\n"
+        f"{state.get('location') or ''}\n\n/task when ready.",
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Clear", callback_data="loc_clear")]]))
+    if was_slot:
+        await _after_slot(update, user.id)
 
 
 async def intensity_cmd(update, context):
@@ -813,7 +858,7 @@ async def clear_location(update, context):
     """Doubles as /clear and the loc_clear callback."""
     state = st.get_state(update.effective_user.id)
     for k in ("location", "location_notes", "rooms", "probes", "venue", "features",
-              "venue_typical", "venue_profile", "hide_spot", "context_others"):
+              "venue_typical", "venue_profile", "hide_spot", "context_others", "crowd"):
         state[k] = None
     state["pending"] = None
     if update.callback_query:
@@ -967,6 +1012,11 @@ async def _heal_pending(update, context, state, user_id):
     pending = state.get("pending") or ""
     if not pending:
         return False
+    if pending in ("slot_crowd", "crowd"):
+        await context.bot.send_message(chat_id=update.effective_chat.id,
+                                       text="How many people are about?",
+                                       reply_markup=crowd_keyboard())
+        return True
     if pending.startswith("slot_"):
         key = pending[5:]
         if slots.next_gap(state) == key:
@@ -1444,6 +1494,7 @@ async def reset_cmd(update, context):
     state["venue_profile"] = None
     state["hide_spot"] = None
     state["context_others"] = None
+    state["crowd"] = None
     state["asked"] = {}
     state["slot_skipped"] = []
     state["pending"] = None
@@ -1554,7 +1605,8 @@ def main():
             (r"^menu_", menu_callback), (r"^wish_skip$", wish_skip_callback),
             (r"^loc_clear$", clear_location), (r"^loc_detail_skip$", location_detail_skip),
             (r"^location_", location_choice_callback),
-            (r"^present_", present_callback), (r"^variant_", variant_callback),
+            (r"^present_", present_callback), (r"^crowd_", crowd_callback),
+            (r"^variant_", variant_callback),
             (r"^privacy_", privacy_callback), (r"^intensity_", intensity_callback),
             (r"^setreward_", setreward_callback), (r"^model_", model_callback),
             (r"^gender_", gender_callback), (r"^outfit_", outfit_callback),
