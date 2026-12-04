@@ -15,7 +15,7 @@ from telegram.error import Forbidden
 from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           MessageHandler, ContextTypes, filters)
 
-from core import (state as st, venice, render, verify, venue, privacy, ui,
+from core import (state as st, venice, render, verify, venue, venue_ai, privacy, ui,
                   tasks as tk, prompts, storage, framing, slots)
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -137,7 +137,7 @@ def subject_clause(state):
 
 def _cover_level(state):
     """Never empty - baseline always resolves to a rung."""
-    return privacy.baseline(state, venue.resolve(state.get("location") or ""))
+    return privacy.baseline(state, state.get("venue") or venue.resolve(state.get("location") or ""))
 
 
 def _intensity(state):
@@ -397,6 +397,7 @@ async def exc_no_callback(update, context):
                                 tk.excursion_cover(tk.worn_line(state)))
             return
     await q.edit_message_text("Staying put.")
+    state["excursion"] = None
     await issue_task(update, context, excursion=None)
 
 
@@ -1158,8 +1159,9 @@ async def issue_task(update, context, label="TASK", excursion=None):
         # Offer a spot before writing anything. A yes or no has already settled the reachability
         # question, so the task can send them out of the room without hedging.
         if excursion is None and random.random() < tk.EXCURSION_CHANCE:
-            state["venue_profile"] = await tk.venue_profile(state, state.get("location") or "")
-            move, target = tk.pick_excursion(state["venue_profile"], _cover_level(state),
+            prof = await venue_ai.profile(state, state.get("location") or "")
+            state["venue_profile"] = prof
+            move, target = tk.pick_excursion(prof, _cover_level(state),
                                              skipped=state.get("exc_skipped") or [])
             if move:
                 state["excursion"] = (move, target)
@@ -1589,7 +1591,7 @@ async def scheduled_check(context):
     try:
         now = datetime.now(timezone.utc)
         session.query(st.LocationConstraint).filter(
-            st.LocationConstraint.expires_at < now).delete()
+            st.LocationConstraint.expires_at < now).delete(synchronize_session=False)
         session.commit()
         # Jobs live in memory and die with a restart, so the table is the only truth.
         overdue = session.query(st.Task.user_id, st.Task.id).filter(
