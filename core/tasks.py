@@ -53,7 +53,7 @@ Column keys are prefixed (kink_exposure). Table keys are bare (exposure). Never 
 import os, re, random, logging
 from datetime import datetime, timezone
 
-from . import contract, privacy, venue, venue_ai, venice
+from . import contract, privacy, text, venue, venue_ai, venice
 from .state import LocationConstraint, _PERSIST
 from .tables import kinks
 
@@ -817,7 +817,7 @@ def _checks(low, ctx):
     requiring every flourish at once fails good tasks.
     """
     yield "forbidden kink", any(
-        k in ctx["forbidden"] and any(w in low for w in words)
+        k in ctx["forbidden"] and text.any_hit(words, low)
         for k, words in kinks.FORBIDDEN_WORDS.items()), True
     if ctx["gender"] == "male":
         yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy")), True
