@@ -1,10 +1,11 @@
-# core/tables/kinks.py
 """Kink categories, the words that show one is present, and a phrase to aim at.
 
 Tuned for a male sub: cbt means balls, feminization means panties and skirt,
 anal means plug. Each phrase is a fragment the brief offers as a target so the
 model has something concrete rather than a category name.
 """
+
+from . import text as _text
 
 KINK_CATEGORIES = {
     "kink_exposure": ("Exposure", "Being seen or photographed"),
@@ -128,17 +129,29 @@ KINK_PHRASES = {
 }
 
 # Words that give a kink away when the sub has said no to it.
+# Matched on word boundaries - "edge" must not fire on "ledge", "post" not on "posture".
+# cbt is left out on purpose: "balls" is in almost every task and would always fire.
 FORBIDDEN_WORDS = {
     "marking": ("write", "marker", "sharpie", "draw on", "body writing",
                 "written", "label"),
     "watersports": ("pee", "piss", "urine", "wet yourself"),
-    "breathplay": ("choke", "strangle", "suffocate"),
+    "breathplay": ("choke", "strangle", "suffocate", "hold your breath"),
     "social_media": ("post", "upload", "instagram", "twitter", "facebook",
                      "share online"),
-    "bondage": ("rope", "tied", "bound", "cuffs"),
+    "bondage": ("rope", "tied", "bound", "cuffs", "restrain"),
     "anal": ("plug", "inside you"),
     "gags": ("gag", "gagged"),
-    "blindfold": ("blindfold",),
+    "sensory": ("blindfold", "eyes shut", "can't see", "in the dark"),
+    "pain": ("sting", "ache", "throb", "nip"),
+    "nipple": ("nipple", "pinch", "clamp"),
+    "temperature": ("ice", "wax", "frozen"),
+    "edging": ("edge", "edging", "don't come", "denial"),
+    "feminization": ("panties", "sissy", "feminine", "stockings"),
+    "petplay": ("all fours", "puppy", "kitten", "crawl", "paw"),
+    "roleplay": ("pretend", "act like", "role"),
+    "humiliation": ("humiliat", "embarrass", "ridiculous"),
+    "degradation": ("slut", "whore", "degrad"),
+    "service": ("fetch", "chore"),
 }
 
 
@@ -158,7 +171,7 @@ def forbidden_hits(text, forbidden_keys):
     hits = []
     for key in forbidden_keys:
         for word in FORBIDDEN_WORDS.get(key, ()):
-            if word in low:
+            if _text.any_hit((word,), low):
                 hits.append((key, word))
                 break
     return hits
