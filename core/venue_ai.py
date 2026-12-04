@@ -39,7 +39,8 @@ thin = a corner, a doorway, one pillar - enough if they move fast
 good = shelving, a partition, a solid row of something they can put their back to
 
 moves: 2-4 entries, the number is the level that thing forces. Only things that cost cover.
-Use the place's own furniture. No prose.
+Use the place's own furniture. Include at least one that takes them out of the room, where the
+place has anywhere to go. No prose.
 
 fittings: ordinary furniture only. Include at least two things a sub could stand or climb on
 where the place has any, and at least one solid thing to put their back to. "floor", "door" and
@@ -47,7 +48,7 @@ where the place has any, and at least one solid thing to put their back to. "flo
 
 _FALLBACK = {"privacy": "caught", "bystanders": "", "staff": False, "shelter": "thin",
              "cover": ["a corner", "just outside the door"],
-             "moves": [["footsteps nearby", 1], ["just outside the door", 2]],
+             "moves": [["footsteps nearby", 1], ["out into the corridor", 2]],
              "fittings": ["bench", "step", "low wall", "door", "corner", "window"],
              "degraded": True}
 
