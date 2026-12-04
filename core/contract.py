@@ -1,4 +1,3 @@
-# core/contract.py
 """What the task is allowed to assume about other people.
 
 Nobody in a public place agreed to anything, so the only safe rule is that the task works
@@ -20,19 +19,34 @@ SHELTER_TEXT = {
 }
 
 STANDABLE = ("bench", "seat", "chair", "stool", "ledge", "step", "plinth", "lounger",
-             "kerb", "wall", "block", "table", "counter", "bed", "deck", "rail")
+             "kerb", "wall", "block", "table", "counter", "bed", "deck", "rail", "stage",
+             "platform", "dais", "sill")
 
-NOT_STANDABLE = ("floor", "ground", "spot", "toes", "tiptoe", "tiptoes", "mat")
+NOT_STANDABLE = ("floor", "ground", "spot", "toes", "tiptoe", "tiptoes", "mat",
+                 "leg", "legs", "foot", "feet", "knee", "knees", "hand", "hands",
+                 "one", "both", "tippy")
 
 ASK_PATTERNS = (
-    r"\bask (someone|somebody|a (stranger|passer[- ]by|member of staff|staff member))\b",
+    # "ask a barman", "ask the person next to you", "ask whoever is behind the bar"
+    r"\bask (someone|somebody|anyone|whoever)\b",
+    r"\bask (a|the) (stranger|passer[- ]by|member of staff|staff member|bartender|barman|"
+    r"barista|server|waiter|waitress|host|hostess|receptionist|concierge|attendant|"
+    r"cashier|guest|customer|guy|man|woman|lady|person|member)\b",
+    r"\bask (the |a )?(staff|bar staff|desk|front desk|reception)\b",
+    r"\bask (the |a )?(person|guy|man|woman|lady|someone|somebody) "
+    r"(next to|beside|near|opposite|behind|in front of) you\b",
     r"\bask them to\b",
+    r"\bask for (a hand|help)\b",
+    r"\bflag (someone|somebody|a stranger|a passer[- ]by) down\b",
+    r"\bcatch (someone|somebody|a stranger)(?:'s|s') (eye|attention)\b",
     r"\bhand (your |the )?phone (to|over)\b",
-    r"\b(has|have|get|gets) (someone|somebody|a stranger) (to )?(hold|take)\b",
-    r"\bsomeone (holds|takes|shoots|frames) (it|the photo)\b",
+    r"\bphone (handed|passed) (to|over)\b",
+    r"\b(has|have|get|gets|getting) (someone|somebody|a stranger|a passer[- ]by|them) "
+    r"(to )?(hold|take|snap|shoot|frame|photograph|press)\b",
+    r"\bsomeone (holds|takes|snaps|shoots|frames|photographs) (it|the photo)\b",
 )
 
-STAND_PATTERN = r"\b(?:stand\w*|climb\w*|perch\w*|up) on (?:the |a )?(\w+)"
+STAND_PATTERN = r"\b(?:stand\w*|climb\w*|perch\w*|step\w*|up) on(?:to)? (?:the |a |your |one )?([a-z]+(?: [a-z]+)?)"
 
 
 def derive(level, prof):
@@ -43,7 +57,11 @@ def derive(level, prof):
     if shelter not in SHELTER_TEXT:
         shelter = "none"
 
-    people = str(prof.get("bystanders") or "").strip()
+    people = prof.get("bystanders") or ""
+    if isinstance(people, (list, tuple)):
+        people = ", ".join(str(p) for p in people)
+    people = str(people).strip()
+
     if rank == 0:
         people = people or "nobody - and nobody can walk in"
     elif rank == 1:
@@ -51,9 +69,12 @@ def derive(level, prof):
     elif not people:
         people = "people about, not looking" if rank == 2 else "people about, and looking"
 
-    stand_on = [f for f in (prof.get("fittings") or [])
-                if any(w in f.lower() for w in STANDABLE)
-                and not any(w in f.lower() for w in NOT_STANDABLE)]
+    # None means the profiler did not say; [] means it said there is nothing.
+    fittings = prof.get("fittings")
+    known = fittings is not None
+    stand_on = [f for f in (fittings or [])
+                if any(w in str(f).lower() for w in STANDABLE)
+                and not any(w in str(f).lower() for w in NOT_STANDABLE)]
 
     return {
         "rank": rank,
@@ -61,10 +82,11 @@ def derive(level, prof):
         "staff": bool(prof.get("staff")),
         "shelter": shelter,
         "stand_on": stand_on[:2],
+        "fittings_known": known,
         "may_wait": rank >= 2,
         "may_step_out": rank >= 2,
         # At watched with no shelter, standing puts them above the crowd and on show.
-        "may_stand": bool(stand_on) and not (rank >= 3 and shelter == "none"),
+        "may_stand": (not known) or (bool(stand_on) and not (rank >= 3 and shelter == "none")),
         "must_name_cover": rank >= 2,
         "must_stay_put": rank <= 1,
     }
@@ -84,8 +106,10 @@ def block(c):
         lines.append("- One step out of the flow is allowed. Not fully outside.")
     else:
         lines.append("- Nothing leaves the room")
-    if c["may_stand"]:
+    if c["may_stand"] and c["stand_on"]:
         lines.append(f"- They may stand on: {', '.join(c['stand_on'])}")
+    elif c["may_stand"]:
+        pass  # unknown fittings - do not forbid standing, do not promise anything
     else:
         lines.append("- Nothing to stand on. Keep them on their feet")
     if c["must_name_cover"]:
@@ -106,6 +130,7 @@ def guard_standing(low, c):
     if c["may_stand"]:
         return None
     for m in re.finditer(STAND_PATTERN, low):
-        if m.group(1) not in NOT_STANDABLE:
+        words = m.group(1).split()
+        if not any(w in NOT_STANDABLE for w in words):
             return "stood on something"
     return None
