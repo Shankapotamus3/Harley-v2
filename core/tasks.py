@@ -45,7 +45,8 @@ waistband and nothing else. Nothing under the legwear means the legwear, not box
 
 Excursions are the profile's moves. A move that leaves the room is offered before the task is
 written, so the sub can say whether it is reachable. Going out of the room means covering up
-first, and the cover is stated and then shed at the spot - never carried in silence.
+first, and the cover is stated and then shed at the spot - never carried in silence. The
+destination is the setting: it is named, and the action happens there.
 
 Column keys are prefixed (kink_exposure). Table keys are bare (exposure). Never mix them.
 """
@@ -299,7 +300,8 @@ LEGWEAR_WORDS = ("trouser", "jean", "shorts", "jogger", "sweatpant", "legging",
                  "skirt", "kilt", "cargo", "chino", "tights")
 LEGWEAR_TELLS = ("trouser", "fly", "zip", "pocket")
 OUT_WORDS = ("lobby", "out into", "out onto", "outside", "car park", "pavement",
-             "steps", "street", "concourse", "foyer", "reception", "stairwell")
+             "steps", "street", "concourse", "foyer", "reception", "stairwell",
+             "corridor", "hallway", "landing", "balcony")
 
 HOME_EXPOSURE = ("window", "glass", "curtain", "blind", "balcony", "garden", "yard",
                  "outside", "front door", "doorstep", "porch", "street", "drive",
@@ -339,6 +341,12 @@ GARMENT_NOUNS = ("jeans", "trousers", "pants", "shorts", "skirt", "dress", "legg
 
 GARMENT_MOVE_WORDS = ("waistband", "band", "fly", "zip", "hem", "elastic", "pouch",
                       "strap") + GARMENT_NOUNS
+
+# Words in an excursion that say where, not how. The rest are the destination and must appear.
+EXCURSION_STOP = {"standing", "stand", "sitting", "sit", "kneeling", "kneel", "leaning",
+                  "lean", "walking", "walk", "going", "step", "steps", "near", "beside",
+                  "against", "with", "your", "then", "into", "out", "over", "there", "here",
+                  "just", "somewhere"}
 
 GEAR_PHYSICS = {
     "cage": "worn on the cock and invisible until whatever is over it moves. Over trousers: fly open, waistband to mid-thigh, underwear with it. Over a thong or nothing: the waistband down or aside is the whole job. A shirt off reveals nothing. It can be lifted off, but then it is an object in your hand and no longer worn - say which.",
@@ -584,6 +592,12 @@ def _distinct_fittings(low, fittings):
             if len(f) > 4 and f.lower() not in GENERIC_FITTINGS and f.lower() in low}
 
 
+def _excursion_words(move):
+    """The destination words in an excursion. Empty means the move says nothing specific."""
+    return [w for w in re.findall(r"[a-z']+", (move or "").lower())
+            if len(w) > 3 and w not in EXCURSION_STOP]
+
+
 def subject_noun(state, outfit):
     low = (outfit or "").lower()
     if "cage" in low or "chastity" in low:
@@ -789,12 +803,12 @@ PRIVATE = """- Nobody is about and nothing is coming. Use the room.
 - The band is low because nothing can walk in, not because the act is tame. Clothes can come off.
 - Nothing is rationed here. Take every kink on the list and land it."""
 
-EXCURSION = """- THEY ARE LEAVING THE ROOM FOR THIS. They have already agreed the spot is reachable, so do
-  not re-ask or hedge - the walk is part of the task.
+EXCURSION = """- THEY ARE LEAVING WHERE THEY WERE FOR THIS. They have already agreed the spot is reachable, so
+  do not re-ask or hedge - the getting there is part of the task.
 - Open on getting there. One clause, the direction, nothing more.
-- If they were underdressed for it, they put the cover on for the walk and it comes off at the
+- If they were underdressed for it, they put the cover on for the way and it comes off at the
   spot. Both, briefly, in that order.
-- Then the Move, where they are now standing. Do not describe the walk back."""
+- Then the Move, where they are now standing. Do not describe the way back."""
 
 _BEAT_STOP = {"held", "hold", "holding", "something", "against", "behind", "back",
               "down", "into", "with", "from", "your", "that", "then", "line", "over",
@@ -824,6 +838,9 @@ def _checks(low, ctx):
         yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy")), True
     if "cage" in low and not ctx["caged"]:
         yield "cage not worn", True, True
+    if ctx["excursion"]:
+        yield ("destination not named",
+               not any(text.any_hit((w,), low) for w in ctx["excursion"]), True)
     if not ctx["nude"] and not ctx["travel"]:
         yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), False
     if ctx["nude"]:
@@ -989,7 +1006,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     under_only = _underwear_only(outfit)
     no_under = _no_underwear(outfit)
     nude_kit = _nude_kit(outfit)
-    relocating = _relocates(move) or _relocates(chosen) or bool(excursion)
+    relocating = _relocates(move) or _relocates(chosen)
     public = others == "public"
     kink_lines = _kink_lines(selected, outfit, public)
     crowd_line = _crowd_line(crowd, public)
@@ -1042,9 +1059,13 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
                  "2. Avoid anything blocked.\n3. Write the set piece around the Move.")
 
     if excursion:
-        order = ("1. Open on the walk - they are going to the spot now.\n"
+        order = ("1. Open on getting there - they are going to the spot now.\n"
                  "2. Then the Move, where they are standing.")
-        branch = EXCURSION + "\n" + branch
+        branch = (f"- THE DESTINATION IS THE SETTING: {move}. It must be named in the task and "
+                  f"the action must happen there. Do not send them anywhere else in the room.\n"
+                  f"- If the Move names a surface that is not at the destination, keep the "
+                  f"action and use what the destination gives them.\n"
+                  + EXCURSION + "\n" + branch)
     if public:
         order = ("1. Send them somewhere out of the flow first - the kind of spot, not a "
                  "fixture. They find it.\n2. Then the Move. Nothing happens before the walk.")
@@ -1251,11 +1272,11 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
 
     ctx = {"forbidden": {_bare(k) for k in forbidden}, "gender": gender,
            "caged": "cage" in outfit.lower(),
-           "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen)
-           or bool(excursion),
+           "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "band": skin_band, "selected": selected, "quick": quick, "nude": nude,
            "under_only": under_only, "no_under": no_under, "cover_at": cover_at,
            "nude_kit": nude_kit, "fetched": fetched,
+           "excursion": _excursion_words(move) if excursion else [],
            "mirror": _names_mirror(chosen), "fittings": prof.get("fittings") or [],
            "rung": rung, "no_cover": no_cover, "spot": spot, "public": public, "photo": ""}
 
@@ -1285,7 +1306,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
                         + (" nude" if nude else " underwear only" if under_only else
                            " no underwear" if no_under else "")
                         + (f" crowd {crowd}" if crowd else "")
-                        + (" excursion" if excursion else "")
+                        + (f" excursion '{move}'" if excursion else "")
                         + (f" kinks {','.join(_bare(k) for k in selected)}" if selected
                            else " plain")
                         + (f" (soft: {', '.join(sorted(soft))})" if soft else ""))
@@ -1308,5 +1329,5 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
     state["task_failed"] = sorted({f for f in hard
                                    if not f.startswith("kink '") and f != "no voice"})
     beat_kink = next((k for k in selected if _bare(k) in KINK_VERBAL), None)
-    return (_fallback(skin_band, subject, beat_kink, spot, public, location, nude),
+    return (_fallback(skin_band, subject, beat_kink, move or spot, public, location, nude),
             shown, delta, rung)
