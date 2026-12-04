@@ -19,6 +19,11 @@ Home with nobody in is the loosest setting there is. Nothing can walk in, so the
 bands ahead, the kink floor is ignored, plain tasks are rarer, and the band stops rationing.
 Everywhere else the band still has to reach what a kink needs.
 
+A move cancels that offset. The two bands ahead are for the room they are alone in - once the
+task sends them out of it, they are somewhere a stranger could walk past, so the body falls back
+to the band and the risk number rises by however many rungs the move cost. Risk obeyed, not
+inflated.
+
 Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
 has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
 Naked also drops the exposure kink, because the body is already the exposure.
@@ -46,7 +51,8 @@ waistband and nothing else. Nothing under the legwear means the legwear, not box
 Excursions are the profile's moves. A move that leaves the room is offered before the task is
 written, so the sub can say whether it is reachable. Going out of the room means covering up
 first, and the cover is stated and then shed at the spot - never carried in silence. The
-destination is the setting: it is named, and the action happens there.
+destination is the setting: it is named, and the action happens there. That holds for every
+move, not only the ones the sub was asked about.
 
 Column keys are prefixed (kink_exposure). Table keys are bare (exposure). Never mix them.
 """
@@ -88,6 +94,7 @@ BAND_FALLOFF = 1.0
 # Public multiplies the readout, never the act. A 3 in an aisle reads as a 5.
 PUBLIC_SCALE = 2
 # Alone, the risk is not exposure - nothing can walk in. The body runs two bands ahead.
+# A move cancels this: once they are out of the room, the band is the band again.
 ALONE_BODY_OFFSET = 2
 
 # Only asked in public, and only public tasks read it. A crowd is the one thing that can make
@@ -301,7 +308,7 @@ LEGWEAR_WORDS = ("trouser", "jean", "shorts", "jogger", "sweatpant", "legging",
 LEGWEAR_TELLS = ("trouser", "fly", "zip", "pocket")
 OUT_WORDS = ("lobby", "out into", "out onto", "outside", "car park", "pavement",
              "steps", "street", "concourse", "foyer", "reception", "stairwell",
-             "corridor", "hallway", "landing", "balcony")
+             "corridor", "hallway", "landing", "balcony", "doorway")
 
 HOME_EXPOSURE = ("window", "glass", "curtain", "blind", "balcony", "garden", "yard",
                  "outside", "front door", "doorstep", "porch", "street", "drive",
@@ -342,7 +349,7 @@ GARMENT_NOUNS = ("jeans", "trousers", "pants", "shorts", "skirt", "dress", "legg
 GARMENT_MOVE_WORDS = ("waistband", "band", "fly", "zip", "hem", "elastic", "pouch",
                       "strap") + GARMENT_NOUNS
 
-# Words in an excursion that say where, not how. The rest are the destination and must appear.
+# Words in a move that say where, not how. The rest are the destination and must appear.
 EXCURSION_STOP = {"standing", "stand", "sitting", "sit", "kneeling", "kneel", "leaning",
                   "lean", "walking", "walk", "going", "step", "steps", "near", "beside",
                   "against", "with", "your", "then", "into", "out", "over", "there", "here",
@@ -593,7 +600,7 @@ def _distinct_fittings(low, fittings):
 
 
 def _excursion_words(move):
-    """The destination words in an excursion. Empty means the move says nothing specific."""
+    """The destination words in a move. Empty means the move says nothing specific."""
     return [w for w in re.findall(r"[a-z']+", (move or "").lower())
             if len(w) > 3 and w not in EXCURSION_STOP]
 
@@ -803,8 +810,7 @@ PRIVATE = """- Nobody is about and nothing is coming. Use the room.
 - The band is low because nothing can walk in, not because the act is tame. Clothes can come off.
 - Nothing is rationed here. Take every kink on the list and land it."""
 
-EXCURSION = """- THEY ARE LEAVING WHERE THEY WERE FOR THIS. They have already agreed the spot is reachable, so
-  do not re-ask or hedge - the getting there is part of the task.
+EXCURSION = """- THEY AGREED TO THIS SPOT. Do not re-ask or hedge - the getting there is part of the task.
 - Open on getting there. One clause, the direction, nothing more.
 - If they were underdressed for it, they put the cover on for the way and it comes off at the
   spot. Both, briefly, in that order.
@@ -838,9 +844,9 @@ def _checks(low, ctx):
         yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy")), True
     if "cage" in low and not ctx["caged"]:
         yield "cage not worn", True, True
-    if ctx["excursion"]:
+    if ctx["destination"]:
         yield ("destination not named",
-               not any(text.any_hit((w,), low) for w in ctx["excursion"]), True)
+               not any(text.any_hit((w,), low) for w in ctx["destination"]), True)
     if not ctx["nude"] and not ctx["travel"]:
         yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), False
     if ctx["nude"]:
@@ -1006,6 +1012,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     under_only = _underwear_only(outfit)
     no_under = _no_underwear(outfit)
     nude_kit = _nude_kit(outfit)
+    body_alone = (others == "alone") and not move
     relocating = _relocates(move) or _relocates(chosen)
     public = others == "public"
     kink_lines = _kink_lines(selected, outfit, public)
@@ -1058,20 +1065,21 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         order = ("1. Pick one fitting inside this place that the Move can be done against.\n"
                  "2. Avoid anything blocked.\n3. Write the set piece around the Move.")
 
-    if excursion:
+    if move:
         order = ("1. Open on getting there - they are going to the spot now.\n"
                  "2. Then the Move, where they are standing.")
-        branch = (f"- THE DESTINATION IS THE SETTING: {move}. It must be named in the task and "
-                  f"the action must happen there. Do not send them anywhere else in the room.\n"
-                  f"- If the Move names a surface that is not at the destination, keep the "
-                  f"action and use what the destination gives them.\n"
-                  + EXCURSION + "\n" + branch)
+        branch = (f"- THE MOVE IS THE SETTING: {move}. Name it in the task and do the action "
+                  f"there. Do not leave them where they are.\n"
+                  f"- If the Move names a surface that is not there, keep the action and use "
+                  f"what the place gives them.\n") + branch
+    if excursion:
+        branch = EXCURSION + "\n" + branch
     if public:
         order = ("1. Send them somewhere out of the flow first - the kind of spot, not a "
                  "fixture. They find it.\n2. Then the Move. Nothing happens before the walk.")
         setting_prompt = "SETTING: <the kind of quiet spot they would find here, 2-4 words>"
         branch = branch + "\n" + PUBLIC
-    elif others == "alone" and not excursion:
+    elif body_alone:
         branch = branch + "\n" + PRIVATE
     if nude:
         branch = (NUDE_ONE.format(items=", ".join(nude_kit)) if nude_kit else NUDE) + "\n" + branch
@@ -1085,7 +1093,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         risk_line = (f"Risk out here: {band}/5 - {RISK_LEVELS[band]}\n"
                      f"BODY BAND: {skin_band}/5 - {RISK_LEVELS[skin_band]}. Size the action to the "
                      f"band; the number is only how much of a risk it reads as out here.")
-    elif others == "alone":
+    elif body_alone:
         risk_line = (f"Risk: {band}/5 - {RISK_LEVELS[band]}, but nobody can walk in, so the body "
                      f"runs to {skin_band}/5 - {RISK_LEVELS[skin_band]}. Size the action to that.")
     else:
@@ -1212,6 +1220,9 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
             1.0 if intensity == "soft" else 0.5):
         move, target = None, 0
 
+    # Out of the room is not alone any more - the two bands ahead are for the room only.
+    body_alone = alone and not move
+
     rung = privacy.exposure_rank(privacy.effective_privacy(baseline, target))
     quick = rung >= QUICK_AT
     delta = max(0, rung - privacy.exposure_rank(baseline))
@@ -1223,8 +1234,8 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
         ceiling = max(1, min(5, ceiling + CROWD_SHIFT.get(crowd, 0)))
     cover_at = COVER_AT_CROWD if crowd == "many" else COVER_AT_RISK
     band = _roll_band(ceiling)
-    shown = min(5, band + (PUBLIC_SCALE if public else 0))
-    skin_band = min(5, band + (ALONE_BODY_OFFSET if alone else 0))
+    shown = min(5, band + (PUBLIC_SCALE if public else delta))
+    skin_band = min(5, band + (ALONE_BODY_OFFSET if body_alone else 0))
 
     yes = [k for k in KINKS if state.get(k) == "yes"]
     okay = [k for k in KINKS if (state.get(k) or "okay") == "okay"]
@@ -1233,7 +1244,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
     state["task_base_risk"] = band
     state["task_ceiling"] = ceiling
 
-    if not alone:
+    if not body_alone:
         yes = [k for k in yes if KINK_MIN_BAND.get(k, 1) <= skin_band]
         okay = [k for k in okay if KINK_MIN_BAND.get(k, 1) <= skin_band]
     yes = [k for k in yes if _kink_allowed(k, outfit=outfit, public=public)]
@@ -1248,7 +1259,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
             yes, okay = free_yes, free_okay
 
     plain_chance = PLAIN_CHANCE + (0.25 if skin_band <= 1 else 0.0)
-    if alone:
+    if body_alone:
         plain_chance *= ALONE_PLAIN_SCALE
     if not yes and not okay:
         logger.info("no kink fits here - plain task")
@@ -1258,7 +1269,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
     else:
         selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [], limit=limit)
         selected = _one_fetch(selected, outfit)
-    chosen = _pick_move(skin_band, state, subject, quick, public, alone, nude, under_only)
+    chosen = _pick_move(skin_band, state, subject, quick, public, body_alone, nude, under_only)
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof, vk)
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
@@ -1275,8 +1286,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "band": skin_band, "selected": selected, "quick": quick, "nude": nude,
            "under_only": under_only, "no_under": no_under, "cover_at": cover_at,
-           "nude_kit": nude_kit, "fetched": fetched,
-           "excursion": _excursion_words(move) if excursion else [],
+           "nude_kit": nude_kit, "fetched": fetched, "destination": _excursion_words(move),
            "mirror": _names_mirror(chosen), "fittings": prof.get("fittings") or [],
            "rung": rung, "no_cover": no_cover, "spot": spot, "public": public, "photo": ""}
 
@@ -1303,10 +1313,12 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
             hard.append(f"contract: {broke}")
         if body and not hard:
             logger.info(f"task ok on attempt {attempt} at band {band} body {skin_band}"
+                        f" shown {shown}"
                         + (" nude" if nude else " underwear only" if under_only else
                            " no underwear" if no_under else "")
                         + (f" crowd {crowd}" if crowd else "")
-                        + (f" excursion '{move}'" if excursion else "")
+                        + (f" move '{move}'" if move else "")
+                        + (" excursion" if excursion else "")
                         + (f" kinks {','.join(_bare(k) for k in selected)}" if selected
                            else " plain")
                         + (f" (soft: {', '.join(sorted(soft))})" if soft else ""))
