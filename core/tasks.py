@@ -1237,7 +1237,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
         selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [], limit=limit)
         selected = _one_fetch(selected, outfit)
     chosen = _pick_move(skin_band, state, subject, quick, public, alone, nude, under_only)
-    who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof)
+    who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof, vk)
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
                      default, rung, band, skin_band, quick, move, selected, forbidden, who,
