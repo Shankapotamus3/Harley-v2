@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 
 PROP_CHANCE = float(os.getenv("PROP_CHANCE", "0.10"))
 EXPOSURE_CHANCE = float(os.getenv("EXPOSURE_CHANCE", "0.35"))
+EXCURSION_CHANCE = float(os.getenv("EXCURSION_CHANCE", "0.35"))
 PLAIN_CHANCE = float(os.getenv("PLAIN_CHANCE", "0.20"))
 QUICK_AT = 2
 NOT_QUICK_BONUS = 1
@@ -1140,7 +1141,7 @@ EXPOSURE: <alone|caught|about|watched>"""
 
 
 async def generate_task_text(state, session, *, voice, model=None, excursion=None):
-    vk = venue.resolve(state.get("location") or "")
+    vk = state.get("venue") or venue.resolve(state.get("location") or "")
     outfit = worn_line(state)
     gender = state.get("gender") or "nonbinary"
     location = state.get("location") or "Unknown"
