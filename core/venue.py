@@ -1,4 +1,3 @@
-# core/venue.py
 """What each kind of place is like.
 
 Classification, shelter class, staff, typical fittings, and the default rung of
@@ -51,6 +50,8 @@ VENUE_ALIASES = {
     "Studio": ("studio", "photography studio", "rehearsal room"),
     "Rooftop": ("rooftop", "roof terrace", "roof"),
     "Launderette": ("launderette", "laundrette", "laundromat", "washing"),
+    "Casino": ("casino", "gaming floor", "craps", "roulette", "poker room",
+               "slot machines", "slots", "betting shop", "bookmaker", "bingo"),
 }
 
 _ALIAS_INDEX = {a: k for k, aliases in VENUE_ALIASES.items() for a in aliases}
@@ -66,6 +67,7 @@ VENUE_SHELTER = {
     "Beach": "thin", "Airport": "thin", "Train": "thin", "Bus": "thin",
     "Plane": "thin", "Pool": "thin", "Sauna": "thin", "Church": "thin",
     "Doctor": "thin", "Rooftop": "none", "Vehicle": "thin", "Studio": "good",
+    "Casino": "thin",
     GENERIC: "thin",
 }
 
@@ -75,6 +77,7 @@ VENUE_STAFF = {
     "Gym": True, "Cinema": True, "Pool": True, "Hotel": True, "Airport": True,
     "Library": True, "Museum": True, "Launderette": True, "Doctor": True,
     "Bowling": True, "Arcade": True, "Sauna": True, "Plane": True,
+    "Casino": True,
     "Home": False, "Work": False, "Park": False, "Beach": False, "Train": False,
     "Bus": False, "Vehicle": False, "Church": False, "Rooftop": False,
     "Studio": False,
@@ -91,6 +94,8 @@ VENUE_PRIVACY = {
     "Supermarket": "watched", "Retail Store": "watched", "Library": "watched",
     "Museum": "watched", "Airport": "watched", "Launderette": "watched",
     "Church": "watched",
+    # A craps table has a crowd around it and the pit staff watch the room.
+    "Casino": "watched",
     "Train": "about", "Bus": "about", "Plane": "about",
 }
 
@@ -141,6 +146,8 @@ VENUE_FITTINGS = {
     "Rooftop": ("parapet", "vent housing", "stairwell door", "aerial mast"),
     "Launderette": ("washing machine", "dryer", "folding table", "plastic chair",
                     "window"),
+    "Casino": ("bank of slot machines", "craps table", "roulette table",
+               "carpeted aisle", "cashier cage", "bar", "toilets", "lift lobby"),
     GENERIC: ("doorway", "corner", "window", "mirror", "floor", "wall"),
 }
 
@@ -174,11 +181,14 @@ def fittings(venue_key):
 
 
 def standable(venue_key):
-    """Fittings a sub could plausibly get up on."""
-    return tuple(f for f in fittings(venue_key)
-                 if _text.any_hit(("bench", "seat", "chair", "stool", "step", "plinth",
-                                   "ledge", "table", "counter", "bed", "lounger",
-                                   "return"), f))
+    """Fittings a sub could plausibly get up on. contract owns the vocabulary."""
+    from .contract import NOT_STANDABLE, STANDABLE
+    out = []
+    for f in fittings(venue_key):
+        low = f.lower()
+        if any(w in low for w in STANDABLE) and not any(w in low for w in NOT_STANDABLE):
+            out.append(f)
+    return tuple(out)
 
 
 def pick_exposure(baseline, moves, blockers):
@@ -200,8 +210,9 @@ def pick_exposure(baseline, moves, blockers):
 
 
 _PRIVACY_ATTRS = {"PRIVACY_LEVELS", "PRIVACY_LABELS", "PRIVACY_DESC", "EXPOSURE_LADDER",
-                  "normalise_privacy", "exposure_rank", "effective_privacy", "at_least",
-                  "is_public", "is_no_cover", "baseline", "privacy_default"}
+                  "LEGACY_PRIVACY", "COVER_WORDS", "normalise_privacy", "exposure_rank",
+                  "effective_privacy", "at_least", "is_public", "is_no_cover",
+                  "baseline", "default_for"}
 
 
 def __getattr__(name):
