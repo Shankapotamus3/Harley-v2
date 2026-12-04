@@ -1,4 +1,3 @@
-# core/privacy.py
 """The exposure ladder.
 
 Four claims about how observed you are right now, in order. This module knows
@@ -23,7 +22,7 @@ PRIVACY_LEVELS = [
     ("about", "People about",
      "People are within sight, going about their own business, none of them looking"),
     ("watched", "Being watched",
-     "People are looking at them or talking to them, with no cover without moving"),
+     "People are looking at them, or are close enough to"),
 ]
 
 EXPOSURE_LADDER = [k for k, _, _ in PRIVACY_LEVELS]
@@ -36,7 +35,11 @@ LEGACY_PRIVACY = {"private": "alone", "semi": "caught",
 
 # Ways a sub says "there is nothing to get behind here".
 COVER_WORDS = ("no cover", "nowhere", "can't hide", "cant hide", "no hiding",
-               "open plan", "open space", "out in the open", "middle of the room")
+               "open plan", "open space", "out in the open", "in the open",
+               "wide open", "nothing to hide behind", "nowhere to hide",
+               "middle of the room", "everyone can see", "all glass", "open room")
+
+_TOP = len(PRIVACY_LEVELS) - 1
 
 
 def normalise_privacy(value):
@@ -46,6 +49,9 @@ def normalise_privacy(value):
 
 
 def exposure_rank(level):
+    """Index into the ladder. Accepts a rank already, for callers that have one."""
+    if isinstance(level, int):
+        return max(0, min(_TOP, level))
     try:
         return EXPOSURE_LADDER.index(level)
     except ValueError:
@@ -53,10 +59,11 @@ def exposure_rank(level):
         return 1
 
 
-def effective_privacy(baseline, target_rank):
+def effective_privacy(floor_level, target_rank):
     """A setting sets a floor. It never lowers cover. target_rank is an int."""
-    return EXPOSURE_LADDER[max(exposure_rank(baseline), min(len(EXPOSURE_LADDER) - 1,
-                                                           int(target_rank or 0)))]
+    floor = exposure_rank(floor_level)
+    target = max(0, min(_TOP, int(target_rank or 0)))
+    return EXPOSURE_LADDER[max(floor, target)]
 
 
 def at_least(level, floor):
@@ -72,6 +79,14 @@ def is_no_cover(value):
     return any_hit(COVER_WORDS, value)
 
 
+def _clamp(table, prof):
+    """The profile can only raise the table, never lower it."""
+    from_prof = normalise_privacy((prof or {}).get("privacy"))
+    if not from_prof:
+        return table
+    return EXPOSURE_LADDER[max(exposure_rank(table), exposure_rank(from_prof))]
+
+
 def baseline(state, venue_key, prof=None):
     """The sub's answer, else the profile clamped to the venue table, else the table.
 
@@ -81,17 +96,10 @@ def baseline(state, venue_key, prof=None):
     own = normalise_privacy(state.get("privacy"))
     if own:
         return own
-    table = privacy_default(venue_key) or "caught"
-    from_prof = normalise_privacy((prof or {}).get("privacy"))
-    if not from_prof:
-        return table
-    return EXPOSURE_LADDER[max(exposure_rank(table), exposure_rank(from_prof))]
+    return _clamp(privacy_default(venue_key) or "caught", prof)
 
 
 def default_for(state, venue_key, prof=None):
-    """The rung before the sub has said anything - profile clamped to the table."""
-    table = privacy_default(venue_key) or "caught"
-    from_prof = normalise_privacy((prof or {}).get("privacy"))
-    if not from_prof:
-        return table
-    return EXPOSURE_LADDER[max(exposure_rank(table), exposure_rank(from_prof))]
+    """The rung before the sub has said anything. `state` is unused - kept so call
+    sites don't change - but it deliberately ignores state['privacy']."""
+    return _clamp(privacy_default(venue_key) or "caught", prof)
