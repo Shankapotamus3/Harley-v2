@@ -20,7 +20,7 @@ SHELTER_TEXT = {
 
 STANDABLE = ("bench", "seat", "chair", "stool", "ledge", "step", "plinth", "lounger",
              "kerb", "wall", "block", "table", "counter", "bed", "deck", "rail", "stage",
-             "platform", "dais", "sill")
+             "platform", "dais", "sill", "couch", "sofa", "return")
 
 NOT_STANDABLE = ("floor", "ground", "spot", "toes", "tiptoe", "tiptoes", "mat",
                  "leg", "legs", "foot", "feet", "knee", "knees", "hand", "hands",
