@@ -5,7 +5,7 @@ anal means plug. Each phrase is a fragment the brief offers as a target so the
 model has something concrete rather than a category name.
 """
 
-from . import text as _text
+from .. import text as _text
 
 KINK_CATEGORIES = {
     "kink_exposure": ("Exposure", "Being seen or photographed"),
