@@ -1,4 +1,3 @@
-# core/tasks.py
 """Task generation. The brief is fixed; only the model call retries.
 
 Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
@@ -44,6 +43,10 @@ raises the rung - one step for the glass, two for leaving.
 Attire drives the Move. Naked means a stance and no garment named. Underwear alone means the
 waistband and nothing else. Nothing under the legwear means the legwear, not boxers.
 
+Excursions are the profile's moves. A move that leaves the room is offered before the task is
+written, so the sub can say whether it is reachable. Going out of the room means covering up
+first, and the cover is stated and then shed at the spot - never carried in silence.
+
 Column keys are prefixed (kink_exposure). Table keys are bare (exposure). Never mix them.
 """
 
@@ -71,6 +74,9 @@ MAX_KINKS = 2
 ALONE_PLAIN_SCALE = 0.5
 # At and above this body band, no object is fetched while the kink limit is one.
 NO_FETCH_BAND = 5
+
+# How many times a sub may turn down an excursion before the task stays put.
+MAX_EXCURSION_TRIES = 2
 
 # The ceiling each intensity allows. The roll below never exceeds it.
 INTENSITY_CEILING = {"soft": 1, "gentle": 2, "standard": 3, "harsh": 4, "brutal": 5}
@@ -103,9 +109,6 @@ KINK_MIN_BAND = {
     "kink_anal": 3, "kink_petplay": 3,
 }
 
-# What has to be IN FRAME for the kink to count as done. Any one of these satisfies it, so the
-# lists carry both the verb forms the moves use and the nouns the object is called.
-# The prompt states these verbatim, so a task that misses them is a fact error, not style.
 KINK_PROOF = {
     "spanking": ("red", "smacked", "hand raised", "hand on the arse", "struck"),
     "cbt": ("squeez", "pull", "hand on the balls", "balls in one hand"),
@@ -134,7 +137,6 @@ KINK_PROOF = {
     "pain": ("red", "sting", "marked", "ache"),
 }
 
-# What the sub has to go and get for a kink to be possible. Most of this is a drawer away.
 KINK_KIT = {
     "temperature": "a glass of cold water, ice, or a can from the fridge",
     "marking": "a pen or a marker",
@@ -147,7 +149,6 @@ KINK_KIT = {
     "roleplay": "one item that says the role - a collar, an apron, a heel",
 }
 
-# Words that mean the kit is already on them or already fetched, so it is not an invented garment.
 KINK_KIT_WORDS = {
     "temperature": ("ice", "cold", "frozen", "can", "glass"),
     "marking": ("marker", "pen"),
@@ -161,16 +162,13 @@ KINK_KIT_WORDS = {
     "roleplay": ("collar", "apron", "heel"),
 }
 
-# Out in public there is nowhere to fetch from, so these only work if they are already on them.
 PUBLIC_KIT_KINDS = {"temperature", "marking", "gags", "bondage", "sensory", "roleplay",
                     "service"}
 
-# Categories that actually have a column. The key IS the column name.
 KINKS = [k for k in kinks.KINK_CATEGORIES if k in _PERSIST]
 
 
 def _check_kinks():
-    """Warn about categories with no column. Returns the mismatches."""
     missing = sorted(set(kinks.KINK_CATEGORIES) - set(KINKS))
     for name in missing:
         logger.warning(f"kink '{name}' has no column - never selectable")
@@ -189,7 +187,6 @@ SKIN_BY_RISK = {
     5: "that item off entirely, or stripped right down - only if the cover allows it, and held there",
 }
 
-# Ceiling in public, by band. Nothing comes off, so the bands split by stance and duration.
 PUBLIC_SKIN = {
     1: "and nothing comes off - the item shifted aside, nothing more",
     2: "and nothing comes off - the item opened, one quick moment",
@@ -215,18 +212,15 @@ COVER_WORDS = ("behind", "back to", "back against", "out of the", "eyeline", "al
                "partition", "pillar", "column", "shelving", "shelf", "corner", "round the",
                "away from", "side of", "facing the")
 
-# In public the sub finds the spot, so the task only has to send them somewhere - not name it.
 RELOCATE_WORDS = ("quiet", "empty", "out of the way", "out of sight", "out of the flow",
                   "back to the wall", "against the wall", "corner", "aisle", "stairwell",
                   "stairs", "fitting room", "back of", "away from", "tucked", "shoulder to",
                   "off to the side", "dead end", "side street", "end of the")
 
-# Fittings too generic to count as building a quick task around one.
 GENERIC_FITTINGS = {"seating", "car park", "concourse", "window", "door", "floor",
                     "corner", "bench", "chair", "table", "counter", "mirror", "wall",
                     "arcade", "entrance"}
 
-# Phrasing that means the phone is resting on something rather than held.
 PROP_WORDS = ("propped", "prop your", "prop it", "balance it", "balances it",
               "set the phone", "stand it up", "leans against", "against the wall")
 
@@ -268,12 +262,10 @@ KINK_VERBAL = {
     "pain": "a line about the sting",
 }
 
-# Feminization needs something to land on. A neutral outfit gets nothing.
 FEMININE_WORDS = ("dress", "skirt", "blouse", "bra", "heels", "stocking", "tights",
                   "corset", "chemise", "nightie", "lingerie", "thong", "panties",
                   "makeup", "hair clip")
 
-# Last resort. {X} is the subject noun phrase ("the cock" or "it"), {beat} the kink.
 FALLBACKS = {
     1: "Hook a thumb in the waistband and ease it down an inch, puddin' - {beat}. Photo wants the band and how far it's gone.",
     2: "Ease that waistband down and hold it, doll - {beat}. Photo wants {X} and how far it's gone.",
@@ -282,7 +274,6 @@ FALLBACKS = {
     5: "{cover}, doll, strip right down and get it all out - {beat}. Photo wants {X}, all of it, and nothing hiding it.",
 }
 
-# Nothing to take off. The fallback becomes stance and frame only.
 NUDE_FALLBACKS = {
     1: "Stand square where you are, puddin' - {beat}. Photo wants the whole of you, head to knees.",
     2: "Turn side on and let the shape read, doll - {beat}. Photo wants your flank and your hip.",
@@ -309,30 +300,26 @@ LEGWEAR_TELLS = ("trouser", "fly", "zip", "pocket")
 OUT_WORDS = ("lobby", "out into", "out onto", "outside", "car park", "pavement",
              "steps", "street", "concourse", "foyer", "reception", "stairwell")
 
-# At home with nobody in, only these are real exposure. Another room is not.
 HOME_EXPOSURE = ("window", "glass", "curtain", "blind", "balcony", "garden", "yard",
                  "outside", "front door", "doorstep", "porch", "street", "drive",
                  "path", "gate", "landing", "shared hall")
 
-# Going out of the door is a bigger step than standing at the glass.
 LEAVE_WORDS = ("outside", "front door", "doorstep", "porch", "street", "drive",
                "path", "gate", "garden", "yard", "balcony", "landing", "shared hall")
 
 NON_ENGLISH = ("continuar", "continuer", "verdader", "falso", "eikä", "sittemmin",
                "jätti", "perillisi", "apartmentuak", "och", "att", "med", "för",
                "är", "nous", "vous", "avec", "pour", "dans", "pero", "porque",
-               "este", "esta", "muy", "mucho", "gebehen", "rubes", "rube")
+               "este", "esta", "muy", "mucho")
 ANATOMY_WORDS = ("cock", "balls", "arse", "ass", "chest", "breast", "nipple",
                  "pussy", "genitals", "thigh", "hip", "bare", "naked", "nude",
                  "strip", "cage")
 SUSTAINED_WORDS = ("until", "keep going", "work yourself", "hold it there", "edge")
 
-# Attire that reads as bare next to a place. Jeans and a pullover never do.
 MINIMAL_WORDS = ("nude", "naked", "nothing but", "underwear", "boxers", "briefs",
                  "panties", "thong", "bra", "shorts", "skirt", "kilt")
 NUDE_WORDS = ("nude", "naked", "nothing but")
 
-# Named when there is nothing on, these are wrong.
 GARMENT_WORDS = ("waistband", "fly", "zip", "hem", "shirt", "trousers", "pants",
                  "boxers", "briefs", "jeans", "knickers", "panties", "bra", "top",
                  "skirt", "shorts")
@@ -344,14 +331,11 @@ UPPER_WORDS = ("shirt", "top", "tee", "jumper", "pullover", "hoodie", "bra", "bl
 NO_UNDER_WORDS = ("no underwear", "no boxers", "no knickers", "no panties", "no briefs",
                   "nothing under", "commando")
 
-# The garment itself, for when the model writes "jeans" rather than "waistband".
 GARMENT_NOUNS = ("jeans", "trousers", "pants", "shorts", "skirt", "dress", "leggings",
                  "joggers", "chinos", "denim", "shirt", "pullover", "jumper", "hoodie",
                  "underwear", "boxers", "briefs", "thong", "jock", "panties", "knickers",
                  "bra")
 
-# What actually moves, or the thing it moves on. A fly is wrong on boxers; a waistband is
-# wrong on a dress - so the garment noun counts too.
 GARMENT_MOVE_WORDS = ("waistband", "band", "fly", "zip", "hem", "elastic", "pouch",
                       "strap") + GARMENT_NOUNS
 
@@ -384,7 +368,6 @@ MOVES = {
         "everything out, working yourself with the other hand, held at the edge"],
 }
 
-# Already naked - nothing to move, so the Move is a stance.
 NUDE_MOVES = {
     1: ["stand square and drop your shoulders",
         "sit back and let your hands rest on your thighs"],
@@ -398,7 +381,6 @@ NUDE_MOVES = {
         "on the bed with your legs open and your hips lifted"],
 }
 
-# Underwear only - a waistband and nothing else to move.
 WAISTBAND_MOVES = {
     1: ["hook a thumb in the waistband and ease it down an inch",
         "run a thumb along the waistband and leave it there"],
@@ -427,7 +409,6 @@ QUICK_MOVES = {
         "everything out over the band, held"],
 }
 
-# Only when nobody is about - these need room or time a public task cannot afford.
 HOME_MOVES = {
     3: ["sit back on the sofa, get the {X} out and work it slowly",
         "stand at the counter with the hem up and your back to the mirror"],
@@ -437,7 +418,6 @@ HOME_MOVES = {
         "face down over the arm of the sofa, waistband to the knees, and hold the pose"],
 }
 
-# Public splits the top of the band by stance, not by skin - nothing can come off.
 PUBLIC_MOVES = {
     4: ["ease the waistband down and bring the {X} out over it",
         "get the {X} out and hold it clear of the fabric"],
@@ -479,7 +459,6 @@ def degraded_note(state):
 
 
 def _bare(kink):
-    """Table keys are bare, column keys are prefixed. Never mix them."""
     return kink.replace("kink_", "", 1)
 
 
@@ -504,7 +483,6 @@ def _relocates(move):
 
 
 def _move_text(item):
-    """Profile moves are (text, target) pairs. Tolerate a bare string too."""
     if isinstance(item, (list, tuple)) and item:
         return str(item[0])
     return str(item)
@@ -527,7 +505,6 @@ def _no_underwear(outfit):
 
 
 def _underwear_only(outfit):
-    """Underwear and nothing else. Waistband moves, no fly, no hem."""
     low = (outfit or "").lower()
     if _no_underwear(outfit) or not any(w in low for w in UNDERWEAR_WORDS):
         return False
@@ -539,7 +516,6 @@ def _feminine(outfit):
 
 
 def _nude_kit(outfit):
-    """The one thing still on them when they are otherwise bare. Empty when nothing is."""
     if not _nude(outfit):
         return ()
     low = (outfit or "").lower()
@@ -547,23 +523,14 @@ def _nude_kit(outfit):
 
 
 def _has_kit(bare, low):
-    """Is the thing already on them? Empty word list means never - it has to be fetched."""
     return any(w in low for w in KINK_KIT_WORDS.get(bare, ()))
 
 
 def _needs_fetch(bare, low):
-    """A kink that needs an object which is not on them."""
     return bare in KINK_KIT and not _has_kit(bare, low)
 
 
 def _kink_allowed(kink, *, outfit, public):
-    """At home everything is a drawer away, so nothing is gated.
-
-    In public there is nowhere to fetch from, so only what is already on them or needs no kit
-    can be called. Exhibitionism costs nothing anywhere - a window or a door will do. Naked is
-    the exception both ways: there has to be something for the kink to sit on, and exposure is
-    already spent by being naked at all.
-    """
     bare = _bare(kink)
     nude = _nude(outfit)
     if bare == "exposure":
@@ -582,11 +549,6 @@ def _kink_allowed(kink, *, outfit, public):
 
 
 def _one_fetch(selected, outfit):
-    """One fetched object per task. Two turns three sentences into a shopping trip.
-
-    The first kit kink keeps its place - it is the primary. Later ones are dropped, so the
-    second slot goes to a kink that needs nothing.
-    """
     low = (outfit or "").lower()
     kept, used = [], False
     for kink in selected:
@@ -599,11 +561,6 @@ def _one_fetch(selected, outfit):
 
 
 def _photo_clause(text):
-    """The closing sentence that says what the shot must show.
-
-    This is what a kink is judged against - the frame, not the action sentence. Nothing has been
-    photographed yet at this point, so a miss here is about the wording, not a real picture.
-    """
     low = (text or "").lower()
     i = low.rfind("photo")
     if i >= 0:
@@ -613,7 +570,6 @@ def _photo_clause(text):
 
 
 def _spot_phrase(spot):
-    """A spot that already carries a preposition needs no 'behind'."""
     s = (spot or "").strip()
     if not s:
         return "somewhere out of the way"
@@ -639,7 +595,6 @@ def _noun(subject):
 
 
 def _roll_band(ceiling):
-    """Anything up to the ceiling, weighted toward the top. Never above it."""
     ceiling = max(1, min(5, ceiling))
     levels = list(range(1, ceiling + 1))
     if len(levels) == 1:
@@ -669,7 +624,6 @@ def _pick_move(band, state, subject, quick=False, public=False, alone=False,
 
 
 def _select_kinks(yes, okay, recent=(), limit=MAX_KINKS):
-    """One primary, more only if there is room for them."""
     recent = set(recent)
     yes = [k for k in yes if k not in recent] or list(yes)
     okay = [k for k in okay if k not in recent] or list(okay)
@@ -693,7 +647,6 @@ def _beat_for(kink, band):
 
 
 def _fallback(band, subject, kink, spot, public=False, location="", nude=False):
-    """Built from the brief, not a fixed table. In public the walk comes first."""
     if public:
         spot = "somewhere quiet"
     template = NUDE_FALLBACKS[band] if nude else FALLBACKS[band]
@@ -701,8 +654,6 @@ def _fallback(band, subject, kink, spot, public=False, location="", nude=False):
                            cover=_spot_phrase(spot))
     if public:
         return f"Get somewhere quiet first, then: {text[0].lower()}{text[1:]}"
-    # A fallback with no place reads as a fragment that starts mid-sentence. A dash reads as a
-    # stutter, so the place gets its own sentence and the template opens capitalised.
     place = (location or "").split(" - ")[0].strip()
     if place:
         return f"{place}. {text[0].upper()}{text[1:]}"
@@ -837,18 +788,19 @@ PRIVATE = """- Nobody is about and nothing is coming. Use the room.
 - The band is low because nothing can walk in, not because the act is tame. Clothes can come off.
 - Nothing is rationed here. Take every kink on the list and land it."""
 
+EXCURSION = """- THEY ARE LEAVING THE ROOM FOR THIS. They have already agreed the spot is reachable, so do
+  not re-ask or hedge - the walk is part of the task.
+- Open on getting there. One clause, the direction, nothing more.
+- If they were underdressed for it, they put the cover on for the walk and it comes off at the
+  spot. Both, briefly, in that order.
+- Then the Move, where they are now standing. Do not describe the walk back."""
 
-# Words in a beat line that appear in almost every task, so matching them proves nothing.
 _BEAT_STOP = {"held", "hold", "holding", "something", "against", "behind", "back",
               "down", "into", "with", "from", "your", "that", "then", "line", "over",
               "onto", "before", "after", "still", "just", "them", "their"}
 
 
 def _kink_words(kink):
-    """Tells, plus the distinctive words of the beat the model was told to write.
-
-    The model paraphrases. Checking only the tell list fails a task that wrote the beat.
-    """
     bare = _bare(kink)
     words = set(kinks.KINK_TELLS.get(bare, ()))
     for line in (KINK_BEAT.get(bare), KINK_VERBAL.get(bare)):
@@ -871,13 +823,9 @@ def _checks(low, ctx):
         yield "female anatomy", any(w in low for w in ("breast", "cunt", "pussy")), True
     if "cage" in low and not ctx["caged"]:
         yield "cage not worn", True, True
-    # Something has to move. Naked has nothing, so it is exempt. Soft, because naming the
-    # garment instead of the part that shifts still reads perfectly well to a human.
     if not ctx["nude"] and not ctx["travel"]:
         yield "garment named", any(w in low for w in GARMENT_MOVE_WORDS), False
     if ctx["nude"]:
-        # Only garments that are not on them are wrong. A thong they are wearing is fine, and
-        # so is anything fetched for the kink. Soft - a stray garment word is not worth a retry.
         allowed = set(ctx["nude_kit"]) | ctx["fetched"]
         if allowed:
             yield ("garment named while naked",
@@ -889,14 +837,12 @@ def _checks(low, ctx):
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH), True
     if ctx["band"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS), True
-    # Public sends them somewhere instead of naming a fixture, so the spot check moves down.
     if ctx["public"]:
         yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS), True
     elif ctx["rung"] >= 2 and ctx["band"] >= ctx["cover_at"] and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
-        yield "no cover named", not named, True
+        yield "no cover named", not named, False
 
-    # Soft from here down. A task is still a task without them.
     yield "no voice", not any(w in low for w in PET_NAMES), False
     if ctx["quick"]:
         yield "phone propped in quick", any(w in low for w in PROP_WORDS), False
@@ -909,9 +855,6 @@ def _checks(low, ctx):
     if ctx["public"] and ctx["band"] >= 5:
         yield "no hold at 5", not any(w in low for w in ("held", "hold", "count", "second")), False
 
-    # Kinks. A kink has to be in the frame, not just in the sentence - so it is judged against
-    # the closing proof sentence. Being merely mentioned is a soft miss; being absent from the
-    # frame description is not, and that is about the wording, not a photo that was never sent.
     for kink in ctx["selected"]:
         bare = _bare(kink)
         words = _kink_words(kink)
@@ -919,8 +862,9 @@ def _checks(low, ctx):
             yield f"kink '{bare}' not mentioned", not any(w in low for w in words), False
         proof = KINK_PROOF.get(bare)
         if proof:
+            # Soft: the frame sentence is wording, and two kinks means two chances to miss.
             yield f"kink '{bare}' not shown", not any(
-                w in ctx["photo"] for w in proof), True
+                w in ctx["photo"] for w in proof), False
 
 
 def _reconcile(stated, default, location):
@@ -946,7 +890,6 @@ def _travel(outfit, relocating):
 
 
 def _underdressed(outfit, location, rung, relocating, public):
-    """Bare skin plus having to move through somewhere is the risk. Jeans in a shop is not."""
     low = (outfit or "").lower()
     if rung < 2 or not (public or relocating):
         return ""
@@ -962,7 +905,6 @@ def _underdressed(outfit, location, rung, relocating, public):
 
 
 def _crowd_line(crowd, public):
-    """A crowd is a constraint, not a mood. Say which way it cuts."""
     if not public:
         return ""
     if crowd == "many":
@@ -977,11 +919,6 @@ def _crowd_line(crowd, public):
 
 
 def _kink_lines(selected, outfit, public):
-    """One line per kink, with the proof the closing sentence must carry.
-
-    The proof is what gets checked. The kit is what makes the kink possible at all - most of it
-    is a drawer or a freezer away, so the task goes and gets it rather than ducking the kink.
-    """
     if not selected:
         return ""
     low = (outfit or "").lower()
@@ -1014,9 +951,36 @@ def _kink_lines(selected, outfit, public):
     return "\n".join(out)
 
 
+def pick_excursion(prof, baseline, blockers=(), skipped=()):
+    """A reachable move that costs cover. (None, 0) if there is nowhere to go."""
+    here = privacy.exposure_rank(baseline)
+    live = []
+    for item in prof.get("moves") or []:
+        text = _move_text(item)
+        target = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else here + 1
+        if target <= here or text in skipped:
+            continue
+        words = [w for w in text.split() if len(w) > 3]
+        if any(w in (b or "").lower() for b in blockers for w in words):
+            continue
+        live.append((text, min(5, int(target))))
+    if not live:
+        return None, 0
+    return random.choice(live)
+
+
+def excursion_cover(outfit):
+    """What has to be worn to get there. Empty when they are already dressed for it."""
+    if _has_legwear(outfit):
+        return ""
+    if _nude(outfit):
+        return "one thing carried, put on at the door"
+    return "one minimal item over the top, off again at the spot"
+
+
 def _prompt(state, prof, outfit, gender, location, others, baseline, stated, default,
             rung, band, skin_band, quick, move, selected, forbidden, who, spot, no_cover,
-            chosen, subject, blocker_text, crowd, cover_at):
+            chosen, subject, blocker_text, crowd, cover_at, excursion):
     level = privacy.EXPOSURE_LADDER[rung]
     body_parts, note = GENDER_GUIDELINES.get(gender, GENDER_GUIDELINES["nonbinary"])
     legwear = _has_legwear(outfit)
@@ -1024,7 +988,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     under_only = _underwear_only(outfit)
     no_under = _no_underwear(outfit)
     nude_kit = _nude_kit(outfit)
-    relocating = _relocates(move) or _relocates(chosen)
+    relocating = _relocates(move) or _relocates(chosen) or bool(excursion)
     public = others == "public"
     kink_lines = _kink_lines(selected, outfit, public)
     crowd_line = _crowd_line(crowd, public)
@@ -1033,7 +997,6 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     if others == "kids":
         present += ", and children may be about"
 
-    # Gear physics for anything worn, plus anything being fetched for the kink.
     low = (outfit or "").lower()
     fetched_gear = " / ".join(GEAR_PHYSICS[_bare(k)] for k in selected
                               if _bare(k) in GEAR_PHYSICS and _needs_fetch(_bare(k), low))
@@ -1061,7 +1024,6 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         setting_prompt = "SETTING: <how out of the way, 2-4 words>"
         order = ("1. Get out of the main flow. Anywhere will do - do not go looking for a "
                  "particular fixture.\n2. Write the task around the Move line and nothing else.")
-        # A worn item is not a prop. A kink that needs one still gets it on a quick task.
         kit_need = [KINK_KIT[_bare(k)] for k in selected if _needs_fetch(_bare(k), low)]
         if kit_need:
             branch += ("\n- The no-props rule bends for the kink: one worn item is allowed. "
@@ -1078,12 +1040,16 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
         order = ("1. Pick one fitting inside this place that the Move can be done against.\n"
                  "2. Avoid anything blocked.\n3. Write the set piece around the Move.")
 
+    if excursion:
+        order = ("1. Open on the walk - they are going to the spot now.\n"
+                 "2. Then the Move, where they are standing.")
+        branch = EXCURSION + "\n" + branch
     if public:
         order = ("1. Send them somewhere out of the flow first - the kind of spot, not a "
                  "fixture. They find it.\n2. Then the Move. Nothing happens before the walk.")
         setting_prompt = "SETTING: <the kind of quiet spot they would find here, 2-4 words>"
         branch = branch + "\n" + PUBLIC
-    elif others == "alone":
+    elif others == "alone" and not excursion:
         branch = branch + "\n" + PRIVATE
     if nude:
         branch = (NUDE_ONE.format(items=", ".join(nude_kit)) if nude_kit else NUDE) + "\n" + branch
@@ -1173,7 +1139,7 @@ TASK: <the task>
 EXPOSURE: <alone|caught|about|watched>"""
 
 
-async def generate_task_text(state, session, *, voice, model=None):
+async def generate_task_text(state, session, *, voice, model=None, excursion=None):
     vk = venue.resolve(state.get("location") or "")
     outfit = worn_line(state)
     gender = state.get("gender") or "nonbinary"
@@ -1186,7 +1152,6 @@ async def generate_task_text(state, session, *, voice, model=None):
     under_only = _underwear_only(outfit)
     no_under = _no_underwear(outfit)
     nude_kit = _nude_kit(outfit)
-    # Only public has a crowd. Anything else keeps its own rules.
     crowd = (state.get("crowd") or "some") if public else ""
 
     prof = await venue_ai.profile(state, location)
@@ -1208,21 +1173,20 @@ async def generate_task_text(state, session, *, voice, model=None):
 
     at_home = vk == "Home"
     moves = prof.get("moves") or []
-    # Another room at home is not exposure. Only the glass or the door out of it counts.
     if at_home and alone:
         moves = [m for m in moves
                  if any(w in _move_text(m).lower() for w in HOME_EXPOSURE)]
 
-    move, target = None, 0
-    if moves and random.random() < EXPOSURE_CHANCE:
+    # A confirmed excursion wins outright - the sub has already said the spot is reachable,
+    # so no roll, no soft-intensity downgrade, and no home filter.
+    move, target = excursion if excursion else (None, 0)
+    if not excursion and moves and random.random() < EXPOSURE_CHANCE:
         move, target = venue.pick_exposure(
             baseline, moves, [b.constraint for b in blockers])
         if at_home and alone:
-            # A window is one step - someone could see in. The door is two - you are out.
-            # target is an absolute rung, so the cap is relative to where they already are.
             step = 2 if any(w in (move or "").lower() for w in LEAVE_WORDS) else 1
             target = min(target, privacy.exposure_rank(baseline) + step, 5)
-    if intensity in SOFT_INTENSITY and move and random.random() < (
+    if not excursion and intensity in SOFT_INTENSITY and move and random.random() < (
             1.0 if intensity == "soft" else 0.5):
         move, target = None, 0
 
@@ -1233,14 +1197,10 @@ async def generate_task_text(state, session, *, voice, model=None):
     ceiling = INTENSITY_CEILING.get(intensity, DEFAULT_CEILING)
     if no_cover:
         ceiling = max(1, ceiling - 1)
-    # A crowd is the one public variable that genuinely closes the options down, and a thin
-    # crowd is the one that opens them up. It moves the ceiling, not the readout.
     if crowd:
         ceiling = max(1, min(5, ceiling + CROWD_SHIFT.get(crowd, 0)))
     cover_at = COVER_AT_CROWD if crowd == "many" else COVER_AT_RISK
-    # The ceiling is what he asked for; the roll is what he gets. Anything up to it is fair.
     band = _roll_band(ceiling)
-    # The readout is the lie public tells. Alone, the body runs ahead of the band.
     shown = min(5, band + (PUBLIC_SCALE if public else 0))
     skin_band = min(5, band + (ALONE_BODY_OFFSET if alone else 0))
 
@@ -1251,21 +1211,14 @@ async def generate_task_text(state, session, *, voice, model=None):
     state["task_base_risk"] = band
     state["task_ceiling"] = ceiling
 
-    # A physical kink needs the body that exposes its target - but alone at home the body is
-    # already two bands ahead and nothing is coming, so the floor is skipped entirely.
     if not alone:
         yes = [k for k in yes if KINK_MIN_BAND.get(k, 1) <= skin_band]
         okay = [k for k in okay if KINK_MIN_BAND.get(k, 1) <= skin_band]
-    # In public there is nowhere to fetch from, so only what is already on them or needs no kit
-    # survives. Everywhere else anything can be got.
     yes = [k for k in yes if _kink_allowed(k, outfit=outfit, public=public)]
     okay = [k for k in okay if _kink_allowed(k, outfit=outfit, public=public)]
 
-    # The band paces the strip, not the kinks. A stance has no strip to describe, so the limit
-    # stays open. Where the band really is a one-garment reveal, it holds at one.
     stance = nude or under_only
     limit = MAX_KINKS if stance else (1 if skin_band <= 1 or skin_band >= 5 else MAX_KINKS)
-    # With only one slot and no strip, a fetched object would be the whole task. Prefer free.
     if limit == 1 and skin_band >= NO_FETCH_BAND:
         free_yes = [k for k in yes if not _needs_fetch(_bare(k), (outfit or "").lower())]
         free_okay = [k for k in okay if not _needs_fetch(_bare(k), (outfit or "").lower())]
@@ -1288,9 +1241,8 @@ async def generate_task_text(state, session, *, voice, model=None):
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
                      default, rung, band, skin_band, quick, move, selected, forbidden, who,
-                     spot, no_cover, chosen, subject, blocker_text, crowd, cover_at)
+                     spot, no_cover, chosen, subject, blocker_text, crowd, cover_at, excursion)
 
-    # Anything fetched counts as present, so it is not accused of being an invented garment.
     fetched = set()
     for k in selected:
         if _needs_fetch(_bare(k), (outfit or "").lower()):
@@ -1298,7 +1250,8 @@ async def generate_task_text(state, session, *, voice, model=None):
 
     ctx = {"forbidden": {_bare(k) for k in forbidden}, "gender": gender,
            "caged": "cage" in outfit.lower(),
-           "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
+           "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen)
+           or bool(excursion),
            "band": skin_band, "selected": selected, "quick": quick, "nude": nude,
            "under_only": under_only, "no_under": no_under, "cover_at": cover_at,
            "nude_kit": nude_kit, "fetched": fetched,
@@ -1306,16 +1259,18 @@ async def generate_task_text(state, session, *, voice, model=None):
            "rung": rung, "no_cover": no_cover, "spot": spot, "public": public, "photo": ""}
 
     soft = set()
+    hard = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        hard = []
         raw = await venice.chat([{"role": "user", "content": prompt}], voice,
                                 temperature=max(0.6, 0.9 - 0.1 * (attempt - 1)),
                                 model=model or venice.TEXT_MODEL)
         if not raw:
             soft.add("empty response")
+            hard.append("empty response")
             continue
         low = raw.lower()
         body, setting = _parse(raw)
-        # Kinks are judged against the proof sentence only, so it has to be parsed first.
         ctx["photo"] = _photo_clause(body)
         results = list(_checks(low, ctx))
         hard = [n for n, bad, is_hard in results if bad and is_hard]
@@ -1329,6 +1284,7 @@ async def generate_task_text(state, session, *, voice, model=None):
                         + (" nude" if nude else " underwear only" if under_only else
                            " no underwear" if no_under else "")
                         + (f" crowd {crowd}" if crowd else "")
+                        + (" excursion" if excursion else "")
                         + (f" kinks {','.join(_bare(k) for k in selected)}" if selected
                            else " plain")
                         + (f" (soft: {', '.join(sorted(soft))})" if soft else ""))
@@ -1346,12 +1302,10 @@ async def generate_task_text(state, session, *, voice, model=None):
         logger.warning(f"attempt {attempt} failed: {', '.join(hard) or 'nothing'}")
 
     logger.error(f"task fell back at band {band} body {skin_band}"
-                 f"{' nude' if nude else ''}: {'; '.join(sorted(hard))}")
+                 f"{' nude' if nude else ''}: {'; '.join(sorted(set(hard)))}")
     state["task_degraded"] = True
-    # The fallback carries a pet name and one kink beat, so accusing it of either is nonsense.
     state["task_failed"] = sorted({f for f in hard
                                    if not f.startswith("kink '") and f != "no voice"})
-    # A verbal beat is a clause, so it slots into the fallback's sentence. A physical one does not.
     beat_kink = next((k for k in selected if _bare(k) in KINK_VERBAL), None)
     return (_fallback(skin_band, subject, beat_kink, spot, public, location, nude),
             shown, delta, rung)
