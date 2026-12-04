@@ -1,4 +1,3 @@
-# core/venue_ai.py
 """Ask the model what a place is like, clamped into a fixed shape."""
 
 import json, logging
@@ -7,7 +6,7 @@ from . import privacy, venice
 
 logger = logging.getLogger(__name__)
 
-MAX_TOKENS = 700
+MAX_TOKENS = 900
 
 PROMPT = """Assess this place for covert exhibitionism. The sub is underdressed and does not want
 to be noticed by strangers.
@@ -40,12 +39,17 @@ thin = a corner, a doorway, one pillar - enough if they move fast
 good = shelving, a partition, a solid row of something they can put their back to
 
 moves: 2-4 entries, the number is the level that thing forces. Only things that cost cover.
-Use the place's own furniture. No prose."""
+Use the place's own furniture. No prose.
+
+fittings: ordinary furniture only. Include at least two things a sub could stand or climb on
+where the place has any, and at least one solid thing to put their back to. "floor", "door" and
+"window" do not count as something to stand on."""
 
 _FALLBACK = {"privacy": "caught", "bystanders": "", "staff": False, "shelter": "thin",
              "cover": ["a corner", "just outside the door"],
              "moves": [["footsteps nearby", 1], ["just outside the door", 2]],
-             "fittings": ["door", "corner", "window", "floor"]}
+             "fittings": ["bench", "step", "low wall", "door", "corner", "window"],
+             "degraded": True}
 
 
 def fallback(location):
@@ -76,7 +80,7 @@ def _short(items, cap=6):
 def _clamp(raw, location):
     if not isinstance(raw, dict):
         return fallback(location)
-    prof = {"location": location}
+    prof = {"location": location, "degraded": False}
     prof["privacy"] = privacy.normalise_privacy(raw.get("privacy")) or _FALLBACK["privacy"]
     prof["bystanders"] = str(raw.get("bystanders") or "").strip()[:80]
     prof["staff"] = _as_bool(raw.get("staff"))
@@ -98,11 +102,12 @@ def _clamp(raw, location):
 
 
 async def profile(state, location):
-    """Cached by location in state; refresh only on mismatch."""
+    """Cached by location in state. A degraded profile is retried, not kept."""
     cached = state.get("venue_profile") or {}
-    if cached.get("location") == location:
+    if cached.get("location") == location and not cached.get("degraded"):
         return cached
     prof = fallback(location)
+    ok = False
     try:
         raw = await venice.chat(
             [{"role": "user", "content": PROMPT.replace("LOCATION", location)}],
@@ -111,7 +116,9 @@ async def profile(state, location):
         start, end = text.find("{"), text.rfind("}")
         if start >= 0 and end > start:
             prof = _clamp(json.loads(text[start:end + 1]), location)
+            ok = True
     except Exception:
         logger.exception(f"venue profile failed for {location}")
-    state["venue_profile"] = prof
+    if ok:
+        state["venue_profile"] = prof
     return prof
