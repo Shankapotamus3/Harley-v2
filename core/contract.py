@@ -49,7 +49,7 @@ ASK_PATTERNS = (
 STAND_PATTERN = r"\b(?:stand\w*|climb\w*|perch\w*|step\w*|up) on(?:to)? (?:the |a |your |one )?([a-z]+(?: [a-z]+)?)"
 
 
-def derive(level, prof):
+def derive(level, prof, venue_key=None):
     """The per-task contract. Deterministic from the profile - no randomness."""
     rank = privacy.exposure_rank(level)
     prof = prof or {}
@@ -69,12 +69,19 @@ def derive(level, prof):
     elif not people:
         people = "people about, not looking" if rank == 2 else "people about, and looking"
 
-    # None means the profiler did not say; [] means it said there is nothing.
-    fittings = prof.get("fittings")
-    known = fittings is not None
-    stand_on = [f for f in (fittings or [])
-                if any(w in str(f).lower() for w in STANDABLE)
-                and not any(w in str(f).lower() for w in NOT_STANDABLE)]
+    # The profile's own fittings, plus the venue table's, so a thin model reply
+    # cannot switch standing off by itself.
+    fittings = [str(f) for f in (prof.get("fittings") or [])]
+    if venue_key:
+        from . import venue as _venue
+        for f in _venue.standable(venue_key):
+            if f not in fittings:
+                fittings.append(f)
+    stand_on = [f for f in fittings
+                if any(w in f.lower() for w in STANDABLE)
+                and not any(w in f.lower() for w in NOT_STANDABLE)]
+
+    degraded = bool(prof.get("degraded"))
 
     return {
         "rank": rank,
@@ -82,11 +89,12 @@ def derive(level, prof):
         "staff": bool(prof.get("staff")),
         "shelter": shelter,
         "stand_on": stand_on[:2],
-        "fittings_known": known,
+        "fittings_known": not degraded,
+        "degraded": degraded,
         "may_wait": rank >= 2,
         "may_step_out": rank >= 2,
         # At watched with no shelter, standing puts them above the crowd and on show.
-        "may_stand": (not known) or (bool(stand_on) and not (rank >= 3 and shelter == "none")),
+        "may_stand": degraded or (bool(stand_on) and not (rank >= 3 and shelter == "none")),
         "must_name_cover": rank >= 2,
         "must_stay_put": rank <= 1,
     }
