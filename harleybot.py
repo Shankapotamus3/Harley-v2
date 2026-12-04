@@ -1,4 +1,3 @@
-# harleybot.py
 """Telegram entry point. Handlers, keyboards, scheduling."""
 
 import os
@@ -182,6 +181,12 @@ def verify_keyboard(task_id):
     ])
 
 
+def excursion_keyboard():
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("Yes", callback_data="exc_yes"),
+        InlineKeyboardButton("Not possible", callback_data="exc_no")]])
+
+
 def intensity_keyboard(selected=None):
     rows = []
     for key, label, _, _ in ui.INTENSITY_LEVELS:
@@ -352,6 +357,47 @@ async def _after_slot(update, user_id):
         await ask_slot(update.get_bot(), user_id, state, gap)
         return
     await update.effective_message.reply_text("Got it. /task.")
+
+
+async def ask_excursion(bot, chat_id, state, move, cover):
+    """Offer a reachable spot before the task is written. The answer gates the generation."""
+    state["pending"] = "excursion"
+    tail = f" - you'd need {cover} to get there" if cover else ""
+    await bot.send_message(
+        chat_id=chat_id,
+        text=f"Can you get to {move} where nobody will see you{tail}?",
+        reply_markup=excursion_keyboard())
+
+
+async def exc_yes_callback(update, context):
+    q = update.callback_query
+    await q.answer()
+    state = st.get_state(update.effective_user.id)
+    state["pending"] = None
+    move = (state.get("excursion") or (None, 0))[0]
+    await q.edit_message_text(f"Go on then - {move}." if move else "Go on then.")
+    await issue_task(update, context, excursion=state.get("excursion"))
+
+
+async def exc_no_callback(update, context):
+    q = update.callback_query
+    await q.answer()
+    user = update.effective_user
+    state = st.get_state(user.id)
+    skipped = (state.get("exc_skipped") or []) + [(state.get("excursion") or ("", 0))[0]]
+    state["exc_skipped"] = skipped
+    state["pending"] = None
+    if len(skipped) < tk.MAX_EXCURSION_TRIES:
+        nxt = tk.pick_excursion(state.get("venue_profile") or {}, _cover_level(state),
+                                skipped=skipped)
+        if nxt[0]:
+            state["excursion"] = nxt
+            await q.edit_message_text("Fine.")
+            await ask_excursion(context.bot, user.id, state, nxt[0],
+                                tk.excursion_cover(tk.worn_line(state)))
+            return
+    await q.edit_message_text("Staying put.")
+    await issue_task(update, context, excursion=None)
 
 
 async def generate_render(state, *, nude=False, scene_extra=""):
@@ -818,6 +864,8 @@ async def location_cmd(update, context):
     state["venue_profile"] = None
     state["hide_spot"] = None
     state["location_notes"] = None
+    state["excursion"] = None
+    state["exc_skipped"] = []
     state["pending"] = None
     slots.mark_asked(state, "location")
     await update.effective_message.reply_text("Where are you?", reply_markup=location_keyboard())
@@ -837,6 +885,8 @@ async def location_choice_callback(update, context):
     state["hide_spot"] = None
     state["location"] = label
     state["location_notes"] = None
+    state["excursion"] = None
+    state["exc_skipped"] = []
     if key == "other":
         state["pending"] = "custom_location"
         await q.edit_message_text("Name it.")
@@ -860,6 +910,8 @@ async def clear_location(update, context):
     for k in ("location", "location_notes", "rooms", "probes", "venue", "features",
               "venue_typical", "venue_profile", "hide_spot", "context_others", "crowd"):
         state[k] = None
+    state["excursion"] = None
+    state["exc_skipped"] = []
     state["pending"] = None
     if update.callback_query:
         await update.callback_query.answer()
@@ -970,6 +1022,12 @@ async def skip_cmd(update, context):
         state["pending"] = "slot_present"
         await update.effective_message.reply_text("Who's about?", reply_markup=present_keyboard())
         return
+    if pending == "excursion":
+        skipped = (state.get("exc_skipped") or []) + [(state.get("excursion") or ("", 0))[0]]
+        state["exc_skipped"] = skipped
+        state["pending"] = None
+        await update.effective_message.reply_text("Fine. /task.")
+        return
     state["pending"] = None
     if pending.startswith("slot_") or pending == "outfit_detail":
         await _after_slot(update, user.id)
@@ -1012,6 +1070,14 @@ async def _heal_pending(update, context, state, user_id):
     pending = state.get("pending") or ""
     if not pending:
         return False
+    if pending == "excursion":
+        exc = state.get("excursion")
+        if exc and exc[0]:
+            await ask_excursion(context.bot, update.effective_chat.id, state, exc[0],
+                                tk.excursion_cover(tk.worn_line(state)))
+            return True
+        state["pending"] = None
+        return False
     if pending in ("slot_crowd", "crowd"):
         await context.bot.send_message(chat_id=update.effective_chat.id,
                                        text="How many people are about?",
@@ -1031,11 +1097,11 @@ async def _heal_pending(update, context, state, user_id):
     return False
 
 
-async def _make_task(state, session):
+async def _make_task(state, session, excursion=None):
     """Generate and persist a task. Returns (task, error)."""
     try:
         text, risk, delta, rung = await tk.generate_task_text(
-            state, session, voice=HARLEY_VOICE)
+            state, session, voice=HARLEY_VOICE, excursion=excursion)
     except Exception as exc:
         logger.exception("task generation failed")
         return None, f"{type(exc).__name__}: {exc}"
@@ -1075,7 +1141,7 @@ def _award_completion(state, task, session, now):
     return gain, due
 
 
-async def issue_task(update, context, label="TASK"):
+async def issue_task(update, context, label="TASK", excursion=None):
     user = update.effective_user
     state = st.get_state(user.id)
     session = st.get_session()
@@ -1089,8 +1155,19 @@ async def issue_task(update, context, label="TASK"):
         if session.query(st.Task).filter_by(user_id=user.id, status="pending").first():
             await update.effective_message.reply_text("You already have one pending.")
             return
+        # Offer a spot before writing anything. A yes or no has already settled the reachability
+        # question, so the task can send them out of the room without hedging.
+        if excursion is None and random.random() < tk.EXCURSION_CHANCE:
+            state["venue_profile"] = await tk.venue_profile(state, state.get("location") or "")
+            move, target = tk.pick_excursion(state["venue_profile"], _cover_level(state),
+                                             skipped=state.get("exc_skipped") or [])
+            if move:
+                state["excursion"] = (move, target)
+                await ask_excursion(context.bot, update.effective_chat.id, state, move,
+                                    tk.excursion_cover(tk.worn_line(state)))
+                return
         await update.effective_message.reply_text("Writing...")
-        task, err = await _make_task(state, session)
+        task, err = await _make_task(state, session, excursion=excursion)
         if not task:
             await update.effective_message.reply_text(f"Couldn't write that one - {err}")
             return
@@ -1111,6 +1188,9 @@ async def issue_task(update, context, label="TASK"):
 
 async def task_cmd(update, context):
     context.user_data.pop("blocked_task_id", None)
+    state = st.get_state(update.effective_user.id)
+    state["excursion"] = None
+    state["exc_skipped"] = []
     await issue_task(update, context)
 
 
@@ -1495,6 +1575,8 @@ async def reset_cmd(update, context):
     state["hide_spot"] = None
     state["context_others"] = None
     state["crowd"] = None
+    state["excursion"] = None
+    state["exc_skipped"] = []
     state["asked"] = {}
     state["slot_skipped"] = []
     state["pending"] = None
@@ -1606,6 +1688,7 @@ def main():
             (r"^loc_clear$", clear_location), (r"^loc_detail_skip$", location_detail_skip),
             (r"^location_", location_choice_callback),
             (r"^present_", present_callback), (r"^crowd_", crowd_callback),
+            (r"^exc_yes$", exc_yes_callback), (r"^exc_no$", exc_no_callback),
             (r"^variant_", variant_callback),
             (r"^privacy_", privacy_callback), (r"^intensity_", intensity_callback),
             (r"^setreward_", setreward_callback), (r"^model_", model_callback),
