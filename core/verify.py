@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 MAX_MISSING = 6
 MAX_REASON = 200
 MAX_WORN = 120
+VISION_TOKENS = 800
 
 FRAMING = """FRAMING: the sub shoots one-handed on the phone's front camera with no mirror unless the
 task names one. The phone is the camera, so it is not in its own shot. A hand in frame holding the
@@ -187,7 +188,7 @@ async def verify_photo(image_bytes, task_text, followup_target=None, public=Fals
 
     try:
         raw = await venice.analyze_image(b64, _mime(thumb), prompt, temperature=0.0,
-                                         max_tokens=400)
+                                         max_tokens=VISION_TOKENS)
     except Exception as exc:
         logger.warning(f"verifier call failed: {exc}")
         return None

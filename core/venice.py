@@ -379,12 +379,13 @@ def _vision_payload(model, text, image_b64, mime, temperature, max_tokens):
     }
 
 
-async def analyze_image(image_b64, mime, prompt, temperature=0.0, max_tokens=400):
+async def analyze_image(image_b64, mime, prompt, temperature=0.0, max_tokens=800):
     """Walk the chain, shrinking the ask at each step.
 
     A 422 is a policy rejection and it belongs to the request, not the model: retry with the
     prompt cut to its leading sentence, then with a stripped prompt and a smaller copy of the
-    image, then move on. Anything else is a transport or model fault - skip to the next model.
+    image, then move on. A 200 with nothing in it is a thinking model that spent its budget on
+    reasoning, so it counts as a failure too. Anything else is a transport fault - next model.
     """
     ladder = [(prompt, image_b64, mime)]
     short = _shorten(prompt)
@@ -402,9 +403,6 @@ async def analyze_image(image_b64, mime, prompt, temperature=0.0, max_tokens=400
                 data = await post("/chat/completions",
                                   _vision_payload(model, text, b64, mime_type,
                                                   temperature, max_tokens), timeout=45)
-                if rung > 1:
-                    logger.info(f"vision {model}: cleared on rung {rung}")
-                return data["choices"][0]["message"]["content"]
             except Exception as e:
                 msg = str(e)
                 logger.warning(f"vision {model} rung {rung}/{len(ladder)}: {msg[:200]}")
@@ -413,6 +411,13 @@ async def analyze_image(image_b64, mime, prompt, temperature=0.0, max_tokens=400
                 if "HTTP 422" in msg:
                     continue
                 break
+            choice = (data.get("choices") or [{}])[0]
+            out = ((choice.get("message") or {}).get("content") or "").strip()
+            if out:
+                if rung > 1:
+                    logger.info(f"vision {model}: cleared on rung {rung}")
+                return out
+            logger.warning(f"vision {model} rung {rung}/{len(ladder)}: empty reply")
     logger.warning(f"vision: every rung rejected on all {len(chain)} models")
     return None
 
