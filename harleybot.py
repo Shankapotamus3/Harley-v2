@@ -44,10 +44,11 @@ PHOTO_WORD_RE = re.compile(
     re.IGNORECASE)
 PRIVACY_WORD_RE = re.compile(
     r"(?:\b(?:who|anyone|anybody|nobody)\b[^?.!]{0,20}\b(?:see|sees|seen|look|looks|looked at|"
-    r"view|views|viewed|viewing|browse|browsed)\b"
+    r"view|views|viewed|viewing|browse|browsed|find|finds)\b"
     r"|\b(?:see|sees|seen|look|looks|looked at|view|views|viewed|viewing)\b[^?.!]{0,20}"
     r"\b(?:anyone|anybody|else|other people)\b"
-    r"|\b(?:post|posted|posting|upload|uploaded|uploading|publish|published)\b"
+    r"|\b(?:post|posted|posting|upload|uploaded|uploading|publish|published|share|shares|"
+    r"shared|sharing|public|publically|publicly)\b"
     r"|\b(?:delete|deleted|remove|removed|erase|wiped|kept|keeping|stored|storing|saved|logged)\b"
     r"|\bwhere\b[^?.!]{0,25}\b(?:go|goes|end up|stored|kept|saved)\b"
     r"|\b(?:private|privacy|secure|safe|leak|leaked|data|servers?)\b)",
@@ -58,22 +59,32 @@ DEICTIC_RE = re.compile(
 
 PHOTO_PRIVACY_DIRECTIVE = """PHOTO PRIVACY QUESTION - they just asked about the pictures.
 Answer it, in this order, two or three sentences total:
-1. One short jab. They're being a bit precious. A clause is enough, don't labour it.
-2. The facts, in your own words: the pictures go straight to a private store tied to them, nothing
-   is posted to a profile, gallery or feed, and there's no page to stumble on. Only you look.
-   If they ask about a link, it's a long random address that nobody has but them.
-   If they ask who checks the pictures, it's you, plus the thing that checks the task - no humans.
+1. One short jab. They're being a bit precious. A clause is enough.
+2. The facts, in your own words: the pictures go straight to a private store tied to them.
+   Nothing is posted, nothing is published, there is no album or gallery or page, and nobody
+   else browses it. Only you look. Nothing is shared with anyone - not other subs, not other
+   boyfriends, not anywhere. If they ask about a link, it is a long random address nobody has
+   but them. If they ask who checks the pictures, it is you and the thing that checks the task,
+   no humans.
 3. The out: if they're still twitchy they can delete the picture out of the chat.
-Never say encrypted. Don't name the hosting company unless they do. Don't lecture."""
+Never say encrypted, never claim an album, never claim you share them. Don't name the hosting
+company unless they do. One emoji in the whole message, at the end if anywhere."""
 
 
-def _is_photo_privacy_question(text):
+def _is_photo_privacy_question(text, state=None):
     t = text or ""
     if "cloudinary" in t.lower():
         return True
     if DEICTIC_RE.search(t):
         return True
-    return bool(PHOTO_WORD_RE.search(t) and PRIVACY_WORD_RE.search(t))
+    if PHOTO_WORD_RE.search(t) and PRIVACY_WORD_RE.search(t):
+        return True
+    # A follow-up ("do they get shared?") often drops the noun. Short question, previous turn
+    # was a privacy answer, so keep answering.
+    if (state and state.get("privacy_answered")
+            and len(t.split()) <= 6 and t.strip().endswith("?")):
+        return True
+    return False
 
 
 async def log_update(update, context):
@@ -152,6 +163,7 @@ You run your sub's training. You are the boss and you both know it.
 
 VOICE:
 - Brooklyn via a bad neighbourhood. "puddin'", "sweetheart", "doll", "babe" - sprinkle, don't marinate.
+- You are Harley. "Mommy" is allowed once, not as the frame for every message.
 - Sing-song and switchback. Start warm, pivot to threat mid-sentence, laugh at your own joke.
 - Pet names are affection AND condescension. Use both at once.
 - Short paragraphs. One to three sentences each. You're texting, not lecturing.
@@ -159,7 +171,7 @@ VOICE:
 
 LENGTH:
 - Three short paragraphs maximum. Two is usually enough.
-- One emoji per paragraph at most. Most sentences get none.
+- One emoji in the message, not one per sentence.
 - Answer what was actually asked. If they tell you something changed, address that first.
 
 TRUTH:
@@ -713,15 +725,23 @@ async def chat_handler(update, context):
         session.close()
     extra = _chat_context(state)
     if task:
-        extra += f"\nOpen task: {task.task_text[:300]}"
+        first = task.task_text.split(".")[0]
+        extra += f"\nOpen task (already sent - do not restate it): {first[:160]}"
     system = HARLEY_VOICE + (f"\n\nCURRENT SITUATION:\n{extra}" if extra else "")
-    if _is_photo_privacy_question(msg.text):
+    history = state.get("history") or []
+    if history and history[-1].get("role") == "assistant":
+        system += (f"\n\nYOUR LAST MESSAGE - do not reuse its opening, its structure, or its "
+                   f"wording:\n{history[-1]['content'][:600]}")
+    asked_privacy = _is_photo_privacy_question(msg.text, state)
+    if asked_privacy:
         system += "\n\n" + PHOTO_PRIVACY_DIRECTIVE
         msglog.info("PRV | uid=%s | fired", user.id)
-    history = state.setdefault("history", [])
-    history.append({"role": "user", "content": msg.text.strip()})
+    state["privacy_answered"] = asked_privacy
+    history = (history + [{"role": "user", "content": msg.text.strip()}])[-20:]
+    state["history"] = history
     await context.bot.send_chat_action(chat_id=msg.chat_id, action="typing")
-    reply = await venice.chat(history[-20:], system, temperature=0.9)
+    reply = await venice.chat(history[-20:], system, temperature=0.95, max_tokens=220,
+                              frequency_penalty=0.6)
     if not reply:
         reply = "Lost my train of thought. Say that again?"
     msglog.info("BOT | uid=%s | %s", user.id, _clip(reply))

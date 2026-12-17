@@ -282,13 +282,15 @@ async def request_image(prompt, negative, spec):
     return None
 
 
-async def chat(messages, system, temperature=0.9, max_tokens=500, model=None):
+async def chat(messages, system, temperature=0.9, max_tokens=500, model=None,
+               frequency_penalty=0.0):
     for attempt in range(2):
         try:
             data = await post("/chat/completions", {
                 "model": model or CHAT_TEXT_MODEL,
                 "messages": [{"role": "system", "content": system}] + list(messages),
                 "temperature": temperature, "max_tokens": max_tokens,
+                **({"frequency_penalty": frequency_penalty} if frequency_penalty else {}),
                 "venice_parameters": {"strip_thinking_response": True},
             }, timeout=60)
             return data["choices"][0]["message"]["content"]
