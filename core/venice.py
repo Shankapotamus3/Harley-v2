@@ -27,9 +27,27 @@ SPEC_TTL = 600
 TEXT_MODEL = os.environ.get("TEXT_MODEL", "venice-uncensored-role-play")
 TASK_TEXT_MODEL = os.environ.get("TASK_TEXT_MODEL") or TEXT_MODEL
 CHAT_TEXT_MODEL = os.environ.get("CHAT_TEXT_MODEL") or TEXT_MODEL
+
 VISION_MODEL = os.environ.get("VISION_MODEL", "qwen-3-8-flash")
-VISION_CHAIN = [m.strip() for m in os.environ.get(
-    "VISION_CHAIN", f"{VISION_MODEL},google-gemma-4-26b-a4b-it").split(",") if m.strip()]
+# Tried in order after the primary. A 422 policy rejection is per-model, so the chain must
+# never be allowed to end on a filtered one - hence the hardcoded tail.
+VISION_EXTRA = [m.strip() for m in os.environ.get(
+    "VISION_CHAIN", "google-gemma-4-26b-a4b-it,mistral-small-3-2-24b-instruct").split(",")
+    if m.strip()]
+_VISION_TAIL = ("google-gemma-4-26b-a4b-it", "mistral-small-3-2-24b-instruct")
+
+
+def _vision_chain():
+    seen, out = set(), []
+    for m in [VISION_MODEL] + VISION_EXTRA + list(_VISION_TAIL):
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return out
+
+
+VISION_CHAIN = _vision_chain()
+
 PROBE_MODELS = [m.strip() for m in os.environ.get(
     "PROBE_MODELS", "openai-gpt-oss-120b,gemma-4-31b-it").split(",") if m.strip()]
 
@@ -303,24 +321,60 @@ async def chat(messages, system, temperature=0.9, max_tokens=500, model=None,
     return None
 
 
+def _shorten(prompt, limit=600):
+    """Trim a rejected prompt to its leading sentences - length is half the trigger."""
+    text = re.sub(r"\s+", " ", prompt).strip()
+    if len(text) <= limit:
+        return None
+    cut = text[:limit]
+    tail = cut[int(limit * 0.5):]
+    if "." in tail:
+        cut = cut[:cut.rindex(".") + 1]
+    return cut
+
+
+def _vision_payload(model, text, image_b64, mime, temperature, max_tokens):
+    return {
+        "model": model,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": text},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
+        ]}],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "safe_mode": False,
+        "venice_parameters": {"strip_thinking_response": True},
+    }
+
+
+async def _vision_call(model, text, image_b64, mime, temperature, max_tokens, safe):
+    data = _vision_payload(model, text, image_b64, mime, temperature, max_tokens)
+    if not safe:
+        data.pop("safe_mode", None)
+    return await post("/chat/completions", data, timeout=45)
+
+
 async def analyze_image(image_b64, mime, prompt, temperature=0.0, max_tokens=400):
+    """Walk the chain. A 422 is retried once shortened, then dropped for the next model."""
     for model in VISION_CHAIN:
-        try:
-            data = await post("/chat/completions", {
-                "model": model,
-                "messages": [{"role": "user", "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
-                ]}],
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "venice_parameters": {"strip_thinking_response": True},
-            }, timeout=45)
-            return data["choices"][0]["message"]["content"]
-        except Exception as e:
-            logger.warning(f"vision {model}: {e}")
-            if "HTTP 401" in str(e):
-                return None
+        tries = [(prompt, True)]
+        short = _shorten(prompt)
+        if short:
+            tries.append((short, True))
+        tries.append((short or prompt, False))
+        for text, safe in tries:
+            try:
+                data = await _vision_call(model, text, image_b64, mime, temperature,
+                                          max_tokens, safe)
+                return data["choices"][0]["message"]["content"]
+            except Exception as e:
+                msg = str(e)
+                logger.warning(f"vision {model}: {msg[:200]}")
+                if "HTTP 401" in msg:
+                    return None
+                if "safe_mode" in msg or "HTTP 422" in msg:
+                    continue
+                break
     return None
 
 

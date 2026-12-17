@@ -1600,7 +1600,9 @@ async def handle_photo(update, context):
         verdict = await verify.verify_photo(data, task.task_text, task.followup_target,
                                             public=public, worn=tk.worn_line(state))
         if verdict is None:
-            await update.message.reply_text("Verifier down - resend, no attempt used.")
+            await update.message.reply_text(
+                "Verifier's down. Resend, or tell me it looks right and I'll take your word.",
+                reply_markup=verify_keyboard(task.id))
             return
         verified, missing, reason = verdict
         msglog.info("VER | uid=%s | %s | %s | %s", user.id, verified,
