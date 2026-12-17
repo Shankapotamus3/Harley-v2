@@ -9,7 +9,8 @@ A kink has to be IN THE FRAME the task describes - not namechecked, not implied,
 the closing sentence that says what the shot must show. Each kink carries its own proof line.
 Where a kink needs something - ice, a marker, a scarf - the task fetches it first, and only ONE
 object is ever fetched per task. Only in public is anything gated, because only in public is
-there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid task.
+there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid task, but a kink
+marked YES is never dropped for a plain roll.
 
 The band paces the strip, not the kinks. When the Move is a stance - naked or underwear only -
 there is no strip to describe, so the kink limit stays open at any band. The one-object limit
@@ -23,6 +24,18 @@ A move cancels that offset. The two bands ahead are for the room they are alone 
 task sends them out of it, they are somewhere a stranger could walk past, so the body falls back
 to the band and the risk number rises by however many rungs the move cost. Risk obeyed, not
 inflated.
+
+Exhibitionism is a claim about being seen, so it drives the Move. If it is selected and the Move
+does not already put them at glass or a door, the Move is replaced with one that does - a window,
+the open front door, the landing - and the rung rises by the step that costs. Alone at home this
+is the only thing that raises exposure, because the body offset is already as far as it goes.
+A room with nobody in it is not exposure.
+
+Public trades the act down for the number. Out there the band is capped at 3, or 4 when the crowd
+is only two or three people, so a 5 on the readout is still something they can get away with. Quick
+is forced regardless of rung, props are gone, and sustained action is banned outright - a held pose
+is a held pose with someone walking past it. The quiet spot is not optional; without it the task is
+not safe, it is just hopeful. Only the readout scales with public, never the act.
 
 Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
 has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
@@ -69,7 +82,7 @@ logger = logging.getLogger(__name__)
 PROP_CHANCE = float(os.getenv("PROP_CHANCE", "0.10"))
 EXPOSURE_CHANCE = float(os.getenv("EXPOSURE_CHANCE", "0.35"))
 EXCURSION_CHANCE = float(os.getenv("EXCURSION_CHANCE", "0.35"))
-PLAIN_CHANCE = float(os.getenv("PLAIN_CHANCE", "0.20"))
+PLAIN_CHANCE = float(os.getenv("PLAIN_CHANCE", "0.12"))
 QUICK_AT = 2
 NOT_QUICK_BONUS = 1
 COVER_AT_RISK = 4
@@ -109,6 +122,14 @@ CROWD_SHIFT = {"few": 1, "some": 0, "many": -1}
 # At this crowd, cover stops being optional two bands earlier.
 COVER_AT_CROWD = 3
 
+# Out there the act stays modest and the number does the talking. A 5 on the readout is still
+# something they can get away with, because the readout already carries PUBLIC_SCALE.
+PUBLIC_BAND_CAP = 3
+PUBLIC_BAND_CAP_FEW = 4
+# Words that mean the task will take a while. In public they are the thing that gets you caught.
+PUBLIC_LONG_WORDS = ("until", "keep going", "work yourself", "edge", "hold it there",
+                     "for a slow count")
+
 # A physical kink needs the body band that exposes its target. Verbal ones are cheap, not free.
 # Alone at home this floor is skipped - the body is already two bands ahead and nothing is coming.
 KINK_MIN_BAND = {
@@ -136,8 +157,8 @@ KINK_PROOF = {
     "service": ("held", "holding", "hold", "in your hand", "brought", "fetched", "held up",
                 "beside"),
     "exposure": ("bare", "naked", "skin", "exposed", "on show", "waistband", "out over"),
-    "exhibitionism": ("people", "someone", "aisle", "room", "behind you", "passing",
-                      "glass", "window", "door", "street"),
+    "exhibitionism": ("window", "glass", "door", "outside", "street", "balcony", "landing",
+                      "pavement", "porch", "step out"),
     "humiliation": ("ridiculous", "silly", "whole of you", "full length"),
     "degradation": ("floor", "kneel", "face down", "low"),
     "social_media": ("post", "posted", "caption", "grid"),
@@ -199,10 +220,10 @@ SKIN_BY_RISK = {
 PUBLIC_SKIN = {
     1: "and nothing comes off - the item shifted aside, nothing more",
     2: "and nothing comes off - the item opened, one quick moment",
-    3: "and nothing comes off - the {X} out over the waistband, one hand, held",
-    4: "and nothing comes off - the waistband to mid-thigh, the {X} out, held",
+    3: "and nothing comes off - the {X} out over the waistband, one hand over it",
+    4: "and nothing comes off - the waistband to mid-thigh, the {X} out, hand close",
     5: "and nothing comes off - the waistband to mid-thigh, turned side on so the {X} and a "
-       "cheek of the arse both read, held for a slow count",
+       "cheek of the arse both read, one hand on the fabric, done",
 }
 
 COVER_BEATS = {
@@ -316,6 +337,9 @@ HOME_EXPOSURE = ("window", "glass", "curtain", "blind", "balcony", "garden", "ya
 
 LEAVE_WORDS = ("outside", "front door", "doorstep", "porch", "street", "drive",
                "path", "gate", "garden", "yard", "balcony", "landing", "shared hall")
+
+EXPOSURE_WORDS = ("window", "glass", "door", "doorway", "outside", "out onto", "out into",
+                  "street", "balcony", "landing", "pavement", "porch", "step out")
 
 NON_ENGLISH = ("continuar", "continuer", "verdader", "falso", "eikä", "sittemmin",
                "jätti", "perillisi", "apartmentuak", "och", "att", "med", "för",
@@ -440,6 +464,17 @@ PUBLIC_MOVES = {
     5: ["ease the waistband to mid-thigh, bring the {X} out and turn side on so the {X} and a "
         "cheek of the arse both read",
         "ease the waistband to mid-thigh, get the {X} out and hold it there for a slow count"],
+}
+
+KINK_MOVES = {
+    "exhibitionism": {
+        "window": ["open the curtains right back and stand square in the window",
+                   "stand at the glass, side on, and leave the curtain open",
+                   "kneel up on the sill or on a chair at the window, facing out"],
+        "outside": ["open the front door and stand in the doorway",
+                    "step out onto the doorstep and leave the door open behind you",
+                    "stand on the landing outside the door where the stairwell can see"],
+    },
 }
 
 VOICE = """SHE IS TALKING TO HIM. This is not a brief and not a set of instructions - it is Harley
@@ -645,6 +680,13 @@ def _pick_move(band, state, subject, quick=False, public=False, alone=False,
     return random.choice(pool or pool_all)
 
 
+def _exposure_move(prof):
+    """A move that actually gets them seen. Outside if the place has an exit, else the glass."""
+    can_leave = any(any(w in _move_text(m).lower() for w in LEAVE_WORDS)
+                    for m in (prof.get("moves") or []))
+    return random.choice(KINK_MOVES["exhibitionism"]["outside" if can_leave else "window"])
+
+
 def _select_kinks(yes, okay, recent=(), limit=MAX_KINKS):
     recent = set(recent)
     yes = [k for k in yes if k not in recent] or list(yes)
@@ -691,8 +733,8 @@ def _tidy(text):
     text = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+)\*", r"\1", text)
     text = re.sub(r"_+", "", text)
     text = re.sub(r"[ \t]*\([ \t]*\)", "", text)
-    text = re.sub(r"[ \t]*\)[ \t]*(?=[;,.])", "", text)
-    text = re.sub(r"[ \t]+([;,.])", r"\1", text)
+    text = re.sub(r"[ \t]*\)[ \t]*(?=[;,.] )", "", text)
+    text = re.sub(r"[ \t]+([;,.] )", r"\1", text)
     text = re.sub(r";[ \t]*$", ".", text)
     text = re.sub(r"\.(?=[A-Za-z])", ". ", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
@@ -793,13 +835,19 @@ FULL = """- Build the set piece around the Move line. The Move is the body actio
 - Assume a place like this has the fittings its kind normally has.
 - If they do not have the room or the thing, they will say so and you rewrite."""
 
-PUBLIC = """- They are in public. Nobody here agreed to any of it.
-- The walk comes first. The task only works if they get out of the flow before anything moves - that is the first thing you say.
-- Do not name a fixture you cannot guarantee. "Somewhere quiet", "a dead aisle", "the far corner", "a stairwell" - that level of detail, not a bench.
+PUBLIC = """- They are in public. Nobody here agreed to any of it, and the job is to get away unseen.
+- Getting out of the flow comes first, before anything moves. That is the first thing you say.
+- Do not name a fixture you cannot guarantee. "Somewhere quiet", "a dead aisle", "the far corner",
+  "a stairwell" - that level of detail, not a bench.
+- ONE garment moves. Waistband at most, never past mid-thigh, and only at the top band.
+- The free hand covers what is out. Say so.
+- Short. Once the photo is taken they are done - do not send them on to a second spot.
+- No sustained action. No edging, no counting, no "until". A pose held out there is a pose with
+  somebody walking past it.
 - The risk number is higher than the act. Size the body to the BODY BAND, not to the number.
-- They will not be naked here. Nothing comes off. The band sets how far the waistband goes and how long it stays - a 5 is held, side on, while a 3 is out and away.
+- They will not be naked here. Nothing comes off. The band sets how far the waistband goes.
 - Never assert that somebody is looking. They are looking at the place - "if anyone looks up".
-- The crowd is the real constraint, not the band. A busy place takes short and covered; a quiet one can be held."""
+- The crowd is the real constraint. A busy place takes short and covered; only a quiet one holds."""
 
 PRIVATE = """- Nobody is about and nothing is coming. Use the room.
 - You may name one surface or position from the fittings and put them against it. The Move is
@@ -863,6 +911,7 @@ def _checks(low, ctx):
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS), True
     if ctx["public"]:
         yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS), True
+        yield "sustained in public", any(w in low for w in PUBLIC_LONG_WORDS), True
     elif ctx["rung"] >= 2 and ctx["band"] >= ctx["cover_at"] and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
         yield "no cover named", not named, False
@@ -879,11 +928,14 @@ def _checks(low, ctx):
     if ctx["public"] and ctx["band"] >= 5:
         yield "no hold at 5", not any(w in low for w in ("held", "hold", "count", "second")), False
 
-    for kink in ctx["selected"]:
+    for index, kink in enumerate(ctx["selected"]):
         bare = _bare(kink)
         words = _kink_words(kink)
         if words:
-            yield f"kink '{bare}' not mentioned", not any(w in low for w in words), False
+            yield f"kink '{bare}' not mentioned", not any(w in low for w in words), index == 0
+        if bare == "exhibitionism":
+            yield ("exhibitionism with no exposure",
+                   not any(w in low for w in EXPOSURE_WORDS), ctx["alone"])
         proof = KINK_PROOF.get(bare)
         if proof:
             # Soft: the frame sentence is wording, and two kinks means two chances to miss.
@@ -960,9 +1012,9 @@ def _kink_lines(selected, outfit, public):
         verbal = KINK_VERBAL.get(bare)
         if verbal:
             line += f" In the words: {verbal}."
-        if bare in ("exhibitionism", "exposure") and not public:
-            line += (" There is nobody about, so the exposure is the glass or the open door - "
-                     "put them at it, not in the middle of the room.")
+        if bare == "exhibitionism" and not public:
+            line += (" Nobody is about, so the exposure is glass or an open door - put them at it, "
+                     "and make the frame show it. A room with nobody in it is not exposure.")
         kit = KINK_KIT.get(bare)
         if kit:
             if _has_kit(bare, low):
@@ -1224,7 +1276,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
     body_alone = alone and not move
 
     rung = privacy.exposure_rank(privacy.effective_privacy(baseline, target))
-    quick = rung >= QUICK_AT
+    quick = public or rung >= QUICK_AT
     delta = max(0, rung - privacy.exposure_rank(baseline))
 
     ceiling = INTENSITY_CEILING.get(intensity, DEFAULT_CEILING)
@@ -1232,6 +1284,8 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
         ceiling = max(1, ceiling - 1)
     if crowd:
         ceiling = max(1, min(5, ceiling + CROWD_SHIFT.get(crowd, 0)))
+    if public:
+        ceiling = min(ceiling, PUBLIC_BAND_CAP_FEW if crowd == "few" else PUBLIC_BAND_CAP)
     cover_at = COVER_AT_CROWD if crowd == "many" else COVER_AT_RISK
     band = _roll_band(ceiling)
     shown = min(5, band + (PUBLIC_SCALE if public else delta))
@@ -1264,12 +1318,29 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
     if not yes and not okay:
         logger.info("no kink fits here - plain task")
         selected = []
-    elif random.random() < plain_chance:
+    elif random.random() < plain_chance and not yes:
         selected = []
     else:
         selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [], limit=limit)
         selected = _one_fetch(selected, outfit)
     chosen = _pick_move(skin_band, state, subject, quick, public, body_alone, nude, under_only)
+
+    # Exhibitionism has to put them at glass or a door, or it is just a task with a word in it.
+    if not public and "kink_exhibitionism" in selected and not any(
+            w in chosen.lower() for w in EXPOSURE_WORDS):
+        chosen = _exposure_move(prof)
+        move = chosen
+        body_alone = False
+        skin_band = min(5, band)
+        step = 2 if any(w in chosen.lower() for w in LEAVE_WORDS) else 1
+        target = min(privacy.exposure_rank(baseline) + step, 5)
+        rung = privacy.exposure_rank(privacy.effective_privacy(baseline, target))
+        delta = max(0, rung - privacy.exposure_rank(baseline))
+        quick = public or rung >= QUICK_AT
+        selected = [k for k in selected if KINK_MIN_BAND.get(k, 1) <= skin_band]
+        if "kink_exhibitionism" not in selected:
+            selected.insert(0, "kink_exhibitionism")
+
     who = contract.derive(privacy.EXPOSURE_LADDER[rung], prof, vk)
 
     prompt = _prompt(state, prof, outfit, gender, location, others, baseline, stated,
@@ -1288,7 +1359,8 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
            "under_only": under_only, "no_under": no_under, "cover_at": cover_at,
            "nude_kit": nude_kit, "fetched": fetched, "destination": _excursion_words(move),
            "mirror": _names_mirror(chosen), "fittings": prof.get("fittings") or [],
-           "rung": rung, "no_cover": no_cover, "spot": spot, "public": public, "photo": ""}
+           "rung": rung, "no_cover": no_cover, "spot": spot, "public": public, "photo": "",
+           "alone": alone and not public}
 
     soft = set()
     hard = []

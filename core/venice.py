@@ -33,7 +33,9 @@ VISION_CHAIN = [m.strip() for m in os.environ.get(
 PROBE_MODELS = [m.strip() for m in os.environ.get(
     "PROBE_MODELS", "openai-gpt-oss-120b,gemma-4-31b-it").split(",") if m.strip()]
 
-MODEL_EXPLICIT = {"lustify-v8", "chroma", "wai-illu"}
+# Canonical order for the keyboard. MODEL_EXPLICIT stays the membership test.
+EXPLICIT_MODELS = ("chroma", "lustify-v8", "wai-illu")
+MODEL_EXPLICIT = set(EXPLICIT_MODELS)
 
 KNOWN_MODELS = {
     "grok-imagine-image": {"mode": "ratio",

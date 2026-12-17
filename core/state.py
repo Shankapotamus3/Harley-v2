@@ -3,7 +3,7 @@
 
 StateView is a dict that persists on assignment. Writes commit immediately so callers
 do not have to remember to save; a failed commit rolls back the row and restores the
-dict so the two never diverge.
+dict so the two never diverge. Assignments that change nothing skip the commit.
 """
 
 import os, json, random, logging
@@ -20,6 +20,7 @@ Base = declarative_base()
 
 MAX_CACHED = max(1, int(os.getenv("STATE_CACHE", "500")))
 MAX_HISTORY = 20
+LOG_BODY_LIMIT = int(os.getenv("LOG_BODY_LIMIT", "4000"))
 
 _INITED = False
 
@@ -35,7 +36,6 @@ class UserState(Base):
     outfit_items = Column(Text, default=None)
     outfit_detail = Column(Text, default=None)
     location = Column(String(50), default=None)
-    custom_location = Column(String(100), default=None)
     location_detail = Column(Text, default=None)
     location_probes = Column(Text, default=None)
     rooms = Column(Text, default=None)
@@ -59,27 +59,27 @@ class UserState(Base):
     context_privacy = Column(String(20), default=None)
     risk_level = Column(Integer, default=5)
     intensity = Column(String(20), default="standard")
-    risk_pre_kids = Column(Integer, default=None)
     points = Column(Integer, default=0)
     streak = Column(Integer, default=0)
     consecutive_failures = Column(Integer, default=0)
     total_tasks = Column(Integer, default=0)
     completed_tasks = Column(Integer, default=0)
+    cap_day = Column(String(10), default=None)
+    tasks_today = Column(Integer, default=0)
+    renders_today = Column(Integer, default=0)
+    uploads_today = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
                         onupdate=lambda: datetime.now(timezone.utc))
-    last_task_at = Column(DateTime(timezone=True), nullable=True)
     next_task_time = Column(DateTime(timezone=True), nullable=True, index=True)
     scheduling_enabled = Column(Boolean, default=True, index=True)
     min_interval = Column(Integer, default=30)
     max_interval = Column(Integer, default=180)
-    avatar_url = Column(Text, nullable=True)
     avatar_gender = Column(String(20), default=None)
     avatar_race = Column(String(20), default=None)
     avatar_build = Column(String(20), default=None)
     avatar_hair = Column(String(20), default=None)
     avatar_genital_size = Column(String(20), default=None)
-    challenges_since_reward = Column(Integer, default=0)
     last_avatar_sent_at = Column(DateTime(timezone=True), nullable=True)
     avatar_interval_minutes = Column(Integer, default=60)
     avatar_enabled = Column(Boolean, default=False)
@@ -164,6 +164,18 @@ class LocationConstraint(Base):
     times_hit = Column(Integer, default=1)
 
 
+class MessageLog(Base):
+    __tablename__ = 'message_log'
+    id = Column(BigInteger, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    direction = Column(String(3), nullable=False)   # in | out
+    kind = Column(String(20), nullable=False)       # text | callback | photo | task | verdict
+    body = Column(Text, nullable=False)
+    task_id = Column(BigInteger, nullable=True)
+    created_at = Column(DateTime(timezone=True), index=True,
+                        default=lambda: datetime.now(timezone.utc))
+
+
 # Old column name -> new. Applied before the add-column pass so data survives a rename.
 _RENAMED = {
     ("tasks", "exposure"): "exposure_delta",
@@ -207,10 +219,11 @@ _PERSIST = {
     "last_kinks_used": "last_kinks_used", "history": "history",
     "outfit_detail": "outfit_detail", "current_outfit": "current_outfit",
     "outfit_items": "outfit_items", "gender": "gender",
-    "risk_level": "risk_level", "intensity": "intensity", "risk_pre_kids": "risk_pre_kids",
+    "risk_level": "risk_level", "intensity": "intensity",
     "points": "points", "streak": "streak", "completed_tasks": "completed_tasks",
-    "consecutive_failures": "consecutive_failures",
-    "challenges_since_reward": "challenges_since_reward",
+    "total_tasks": "total_tasks", "consecutive_failures": "consecutive_failures",
+    "cap_day": "cap_day", "tasks_today": "tasks_today",
+    "renders_today": "renders_today", "uploads_today": "uploads_today",
     "scheduling_enabled": "scheduling_enabled", "next_task_time": "next_task_time",
     "min_interval": "min_interval", "max_interval": "max_interval",
     "context_others": "context_others", "context_alone": "context_alone",
@@ -275,7 +288,10 @@ class StateView(dict):
         if not col:
             return
         try:
-            setattr(self._row, col, _encode(key, value))
+            encoded = _encode(key, value)
+            if getattr(self._row, col, None) == encoded:
+                return
+            setattr(self._row, col, encoded)
             self._session.commit()
         except Exception as exc:
             logger.warning(f"state write failed for {key}: {exc}")
@@ -383,6 +399,22 @@ def drop_state(user_id):
 
 def get_session():
     return Session()
+
+
+def log_event(user_id, direction, kind, body, task_id=None):
+    """Best-effort audit row. Never raises into a handler."""
+    if not user_id:
+        return
+    session = get_session()
+    try:
+        session.add(MessageLog(user_id=user_id, direction=direction, kind=kind,
+                               body=(body or "")[:LOG_BODY_LIMIT], task_id=task_id))
+        session.commit()
+    except Exception:
+        session.rollback()
+        logger.warning("message log write failed")
+    finally:
+        session.close()
 
 
 def all_user_ids():

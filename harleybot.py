@@ -7,13 +7,14 @@ os.environ.setdefault("IMAGE_FALLBACKS", "lustify-v8")
 os.environ.setdefault("TEXT_MODEL", "venice-uncensored-role-play")
 os.environ.setdefault("IMAGE_ASPECT", "3:4")
 
-import random, logging, asyncio
+import random, logging, asyncio, re
+from functools import wraps
 from datetime import datetime, timezone, timedelta
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import Forbidden
 from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
-                          MessageHandler, ContextTypes, filters)
+                          MessageHandler, ContextTypes, TypeHandler, filters)
 
 from core import (state as st, venice, render, verify, venue, venue_ai, privacy, ui,
                   tasks as tk, prompts, storage, framing, slots)
@@ -21,6 +22,94 @@ from core import (state as st, venice, render, verify, venue, venue_ai, privacy,
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
                     level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+LOG_MESSAGES = os.getenv("LOG_MESSAGES", "1") == "1"
+msglog = logging.getLogger("harley.messages")
+
+
+def _who(update):
+    u = update.effective_user
+    if not u:
+        return "unknown"
+    return f"uid={u.id} {('@' + u.username) if u.username else (u.full_name or '-')}"
+
+
+def _clip(text, limit=400):
+    text = (text or "").replace("\n", " \u23ce ")
+    return text if len(text) <= limit else f"{text[:limit]}... (+{len(text) - limit})"
+
+
+PHOTO_WORD_RE = re.compile(
+    r"\b(?:photo|photos|pic|pics|picture|pictures|image|images|snap|snaps|shot|shots)\b",
+    re.IGNORECASE)
+PRIVACY_WORD_RE = re.compile(
+    r"(?:\b(?:who|anyone|anybody|nobody)\b[^?.!]{0,20}\b(?:see|sees|seen|look|looks|looked at|"
+    r"view|views|viewed|viewing|browse|browsed)\b"
+    r"|\b(?:see|sees|seen|look|looks|looked at|view|views|viewed|viewing)\b[^?.!]{0,20}"
+    r"\b(?:anyone|anybody|else|other people)\b"
+    r"|\b(?:post|posted|posting|upload|uploaded|uploading|publish|published)\b"
+    r"|\b(?:delete|deleted|remove|removed|erase|wiped|kept|keeping|stored|storing|saved|logged)\b"
+    r"|\bwhere\b[^?.!]{0,25}\b(?:go|goes|end up|stored|kept|saved)\b"
+    r"|\b(?:private|privacy|secure|safe|leak|leaked|data|servers?)\b)",
+    re.IGNORECASE)
+DEICTIC_RE = re.compile(
+    r"\b(?:who|anyone|anybody)\b[^?.!]{0,15}\b(?:see|sees|looking at)\b[^?.!]{0,15}"
+    r"\b(?:these|them|those|it)\b", re.IGNORECASE)
+
+PHOTO_PRIVACY_DIRECTIVE = """PHOTO PRIVACY QUESTION - they just asked about the pictures.
+Answer it, in this order, two or three sentences total:
+1. One short jab. They're being a bit precious. A clause is enough, don't labour it.
+2. The facts, in your own words: the pictures go straight to a private store tied to them, nothing
+   is posted to a profile, gallery or feed, and there's no page to stumble on. Only you look.
+   If they ask about a link, it's a long random address that nobody has but them.
+   If they ask who checks the pictures, it's you, plus the thing that checks the task - no humans.
+3. The out: if they're still twitchy they can delete the picture out of the chat.
+Never say encrypted. Don't name the hosting company unless they do. Don't lecture."""
+
+
+def _is_photo_privacy_question(text):
+    t = text or ""
+    if "cloudinary" in t.lower():
+        return True
+    if DEICTIC_RE.search(t):
+        return True
+    return bool(PHOTO_WORD_RE.search(t) and PRIVACY_WORD_RE.search(t))
+
+
+async def log_update(update, context):
+    """Group -1 - sees every update before any handler does. Never blocks the loop."""
+    if not LOG_MESSAGES:
+        return
+    try:
+        u = update.effective_user
+        uid = u.id if u else None
+        if not uid:
+            return
+        who = _who(update)
+        if update.callback_query:
+            data = update.callback_query.data or ""
+            msglog.info("CB  | %s | %s", who, data)
+            await asyncio.to_thread(st.log_event, uid, "in", "callback", data)
+        elif update.message:
+            m = update.message
+            if m.text:
+                msglog.info("MSG | %s | %s", who, _clip(m.text))
+                await asyncio.to_thread(st.log_event, uid, "in", "text", m.text)
+            elif m.photo:
+                note = _clip(m.caption) if m.caption else "(photo)"
+                msglog.info("IMG | %s | %s", who, note)
+                await asyncio.to_thread(st.log_event, uid, "in", "photo", note)
+            elif m.document:
+                name = m.document.file_name or "(document)"
+                msglog.info("DOC | %s | %s", who, name)
+                await asyncio.to_thread(st.log_event, uid, "in", "document", name)
+        elif update.edited_message and update.edited_message.text:
+            msglog.info("EDIT| %s | %s", who, _clip(update.edited_message.text))
+            await asyncio.to_thread(st.log_event, uid, "in", "edit",
+                                    update.edited_message.text)
+    except Exception:
+        logger.exception("log_update failed")
+
 
 TOKEN = (os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or "").strip().strip("\"'")
 VENICE_API_KEY = (os.getenv("VENICE_API_KEY") or "").strip().strip("\"'")
@@ -47,6 +136,11 @@ TASK_PIC_CHANCE = float(os.getenv("TASK_PIC_CHANCE", "0.3"))
 REWARD_POINTS = int(os.getenv("REWARD_POINTS", "200"))
 MAX_BLOCKERS = 3
 TASK_MINUTES = 30
+LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "30"))
+ADMIN_IDS = {int(x) for x in (os.getenv("ADMIN_IDS") or "").split(",") if x.strip().isdigit()}
+DAILY_TASK_CAP = int(os.getenv("DAILY_TASK_CAP", "30"))
+DAILY_RENDER_CAP = int(os.getenv("DAILY_RENDER_CAP", "12"))
+DAILY_UPLOAD_CAP = int(os.getenv("DAILY_UPLOAD_CAP", "40"))
 # A job that fires this late still runs. The default grace is one second.
 EXPIRY_GRACE = 300
 
@@ -112,13 +206,50 @@ REWARD_POSES = [
 REWARD_GEAR = ["nothing but a leather collar", "a leather collar and wrist cuffs",
                "a black leather collar", "a chest harness and nothing else"]
 
-TASK_MODELS = ["chroma", "lustify-v8", "wai-illu"]
+TASK_MODELS = list(venice.EXPLICIT_MODELS)
 TEST_MODELS = ["venice-uncensored-role-play", "venice-uncensored", "qwen3-235b",
                "mistral-31-24b", "llama-3.3-70b", "hermes-3-llama-3.1-405b"]
 
 
 def get_title(_=None):
     return "Mistress"
+
+
+def _is_admin_id(uid):
+    return not ADMIN_IDS or uid in ADMIN_IDS
+
+
+def _is_admin(update):
+    u = update.effective_user
+    return bool(u) and _is_admin_id(u.id)
+
+
+def admin_only(fn):
+    """Owner-only command. Strangers get a refusal rather than silence."""
+    @wraps(fn)
+    async def wrapper(update, context):
+        if not _is_admin(update):
+            await update.effective_message.reply_text("Owner only.")
+            return
+        return await fn(update, context)
+    return wrapper
+
+
+def _take(state, key, cap):
+    """Count one use against today's allowance. False when spent. cap <= 0 is unlimited."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if state.get("cap_day") != today:
+        state["cap_day"] = today
+        state["tasks_today"] = 0
+        state["renders_today"] = 0
+        state["uploads_today"] = 0
+    if cap <= 0:
+        return True
+    used = state.get(key) or 0
+    if used >= cap:
+        return False
+    state[key] = used + 1
+    return True
 
 
 def variant_of(state):
@@ -196,8 +327,10 @@ def intensity_keyboard(selected=None):
 
 
 def outfit_keyboard():
-    return InlineKeyboardMarkup([[InlineKeyboardButton(o["name"], callback_data=f"outfit_{k}")]
-                                 for k, o in ui.OUTFIT_OPTIONS.items()])
+    rows = [[InlineKeyboardButton(o["name"], callback_data=f"outfit_{k}")]
+            for k, o in ui.OUTFIT_OPTIONS.items()]
+    rows.append([InlineKeyboardButton("Something else", callback_data="outfit_custom")])
+    return InlineKeyboardMarkup(rows)
 
 
 def gender_keyboard():
@@ -284,15 +417,6 @@ def _task_header(risk, intensity, base=None, ceiling=None):
     return f"Risk {risk}/5 ({label})\n\n"
 
 
-async def _task_text(task_id):
-    session = st.get_session()
-    try:
-        task = session.query(st.Task).filter_by(id=task_id).first()
-        return task.task_text if task else "That one's gone."
-    finally:
-        session.close()
-
-
 def _chat_context(state):
     bits = []
     if state.get("location"):
@@ -332,7 +456,7 @@ def _slot_prompt(key, state):
     if key == "location":
         return "Where are you?", location_keyboard()
     if key == "outfit":
-        return "What are you wearing? e.g. jeans and a t-shirt, or just boxers", None
+        return "What are you wearing?", outfit_keyboard()
     if key == "privacy":
         return _privacy_prompt(state)
     if key == "hide_spot":
@@ -431,6 +555,11 @@ async def generate_render(state, *, nude=False, scene_extra=""):
 
 async def deliver_reward(bot, user_id, *, caption, wish=""):
     state = st.get_state(user_id)
+    cap = 0 if _is_admin_id(user_id) else DAILY_RENDER_CAP
+    if not _take(state, "renders_today", cap):
+        await bot.send_message(chat_id=user_id,
+                               text=f"Out of pictures for today ({DAILY_RENDER_CAP}). Tomorrow.")
+        return
     png = await generate_render(state, nude=True, scene_extra=wish)
     await storage.deliver(bot, user_id, user_id, png, caption=caption, prefix="reward")
 
@@ -489,7 +618,6 @@ async def modeltest_cmd(update, context):
     session = st.get_session()
     try:
         for m in models[:4]:
-            random.seed(1234)
             try:
                 text, risk, _, _ = await tk.generate_task_text(
                     state, session, voice=HARLEY_VOICE, model=m)
@@ -587,12 +715,17 @@ async def chat_handler(update, context):
     if task:
         extra += f"\nOpen task: {task.task_text[:300]}"
     system = HARLEY_VOICE + (f"\n\nCURRENT SITUATION:\n{extra}" if extra else "")
+    if _is_photo_privacy_question(msg.text):
+        system += "\n\n" + PHOTO_PRIVACY_DIRECTIVE
+        msglog.info("PRV | uid=%s | fired", user.id)
     history = state.setdefault("history", [])
     history.append({"role": "user", "content": msg.text.strip()})
     await context.bot.send_chat_action(chat_id=msg.chat_id, action="typing")
     reply = await venice.chat(history[-20:], system, temperature=0.9)
     if not reply:
         reply = "Lost my train of thought. Say that again?"
+    msglog.info("BOT | uid=%s | %s", user.id, _clip(reply))
+    await asyncio.to_thread(st.log_event, user.id, "out", "text", reply)
     state["history"] = (history + [{"role": "assistant", "content": reply}])[-20:]
     await msg.reply_text(reply[:1200])
 
@@ -615,7 +748,8 @@ async def help_cmd(update, context):
         "/task a challenge\n/location where you are\n/outfit what you're wearing\n"
         "/details fill in what's missing\n/avatar a photo\n/reward a reward render\n"
         "/variant her anatomy\n/privacy how much cover\n/intensity how hard\n"
-        "/kinks /schedule /interval /settings /rewards /status\n/clear /reset",
+        "/kinks /schedule /interval /settings /rewards /status\n/clear /reset\n"
+        "/logs [n] | /logs all [n]",
         reply_markup=main_menu())
 
 
@@ -635,6 +769,8 @@ async def settings_cmd(update, context):
         f"crowd: {tk.CROWD_OPTIONS.get(state.get('crowd') or '', 'unset')}\n"
         f"task pic chance: {TASK_PIC_CHANCE}\n"
         f"reward at: {REWARD_POINTS} pts\n"
+        f"today: {state.get('tasks_today') or 0}/{DAILY_TASK_CAP} tasks, "
+        f"{state.get('renders_today') or 0}/{DAILY_RENDER_CAP} pics\n"
         f"points: {state.get('points') or 0} streak: {state.get('streak') or 0}",
         reply_markup=main_menu())
 
@@ -1115,6 +1251,9 @@ async def _make_task(state, session, excursion=None):
                    expires_at=now + timedelta(minutes=TASK_MINUTES))
     session.add(task)
     session.commit()
+    state["total_tasks"] = (state.get("total_tasks") or 0) + 1
+    msglog.info("TASK| uid=%s risk=%s | %s", state.user_id, risk, _clip(text))
+    await asyncio.to_thread(st.log_event, state.user_id, "out", "task", text, task.id)
     return task, None
 
 
@@ -1156,6 +1295,12 @@ async def issue_task(update, context, label="TASK", excursion=None):
         if session.query(st.Task).filter_by(user_id=user.id, status="pending").first():
             await update.effective_message.reply_text("You already have one pending.")
             return
+        if excursion is None:
+            cap = 0 if _is_admin(update) else DAILY_TASK_CAP
+            if not _take(state, "tasks_today", cap):
+                await update.effective_message.reply_text(
+                    f"That's {DAILY_TASK_CAP} for today, doll. Back tomorrow.")
+                return
         # Offer a spot before writing anything. A yes or no has already settled the reachability
         # question, so the task can send them out of the room without hedging.
         if excursion is None and random.random() < tk.EXCURSION_CHANCE:
@@ -1177,7 +1322,8 @@ async def issue_task(update, context, label="TASK", excursion=None):
         await update.effective_message.reply_text(
             f"{label}\n\n{task.task_text}\n\n{TASK_MINUTES} minutes.",
             reply_markup=task_keyboard(task.id, get_title()))
-        if random.random() < TASK_PIC_CHANCE:
+        if random.random() < TASK_PIC_CHANCE and _take(
+                state, "renders_today", 0 if _is_admin(update) else DAILY_RENDER_CAP):
             try:
                 png = await generate_render(state)
                 await storage.deliver(context.bot, user.id, user.id, png,
@@ -1395,6 +1541,9 @@ async def handle_photo(update, context):
         if len(data) < 1000:
             await update.message.reply_text("Too small.")
             return
+        if not _take(state, "uploads_today", 0 if _is_admin(update) else DAILY_UPLOAD_CAP):
+            await update.message.reply_text(f"Out of uploads for today ({DAILY_UPLOAD_CAP}).")
+            return
         kind = "verification" if task else "user_upload"
         up = await storage.upload(data, user.id, image_type=kind)
         session.add(st.UserImage(
@@ -1418,6 +1567,10 @@ async def handle_photo(update, context):
             await update.message.reply_text("Verifier down - resend, no attempt used.")
             return
         verified, missing, reason = verdict
+        msglog.info("VER | uid=%s | %s | %s | %s", user.id, verified,
+                    _clip(missing), _clip(reason, 200))
+        await asyncio.to_thread(st.log_event, user.id, "out", "verdict",
+                                f"{verified} | {missing} | {reason}", task.id)
 
         # verify already dropped anything the task never asked for. Second pass is a no-op
         # unless the verifier named something newly invented.
@@ -1520,6 +1673,10 @@ async def expire_task(context):
 
 async def avatar_cmd(update, context):
     state = st.get_state(update.effective_user.id)
+    if not _take(state, "renders_today", 0 if _is_admin(update) else DAILY_RENDER_CAP):
+        await update.effective_message.reply_text(
+            f"Out of pictures for today ({DAILY_RENDER_CAP}). Tomorrow.")
+        return
     await update.effective_message.reply_text("One sec...")
     try:
         png = await generate_render(state, scene_extra="three quarter shot")
@@ -1564,6 +1721,35 @@ async def testreward_cmd(update, context):
                             upscale_pass=True)
 
 
+async def logs_cmd(update, context):
+    args = [a.lower() for a in (context.args or [])]
+    everyone = "all" in args
+    nums = [a for a in args if a.isdigit()]
+    limit = min(int(nums[0]), 200) if nums else 40
+    session = st.get_session()
+    try:
+        q = session.query(st.MessageLog)
+        if not everyone:
+            q = q.filter(st.MessageLog.user_id == update.effective_user.id)
+        rows = q.order_by(st.MessageLog.id.desc()).limit(limit).all()
+        rows.reverse()
+        if not rows:
+            await update.effective_message.reply_text("No entries.")
+            return
+        lines = []
+        for r in rows:
+            stamp = r.created_at or datetime.now(timezone.utc)
+            if stamp.tzinfo:
+                stamp = stamp.astimezone(timezone.utc)
+            tag = f"#{r.task_id} " if r.task_id else ""
+            who = f"u{r.user_id} " if everyone else ""
+            lines.append(f"{stamp:%d %H:%M} {who}{r.direction.upper()} {r.kind[:4]} "
+                         f"{tag}{r.body.replace(chr(10), ' \u23ce ')}")
+    finally:
+        session.close()
+    await update.effective_message.reply_text("\n".join(lines)[-4000:])
+
+
 async def reset_cmd(update, context):
     uid = update.effective_user.id
     state = st.get_state(uid)
@@ -1592,6 +1778,9 @@ async def scheduled_check(context):
         now = datetime.now(timezone.utc)
         session.query(st.LocationConstraint).filter(
             st.LocationConstraint.expires_at < now).delete(synchronize_session=False)
+        session.query(st.MessageLog).filter(
+            st.MessageLog.created_at < now - timedelta(days=LOG_RETENTION_DAYS)).delete(
+                synchronize_session=False)
         session.commit()
         # Jobs live in memory and die with a restart, so the table is the only truth.
         overdue = session.query(st.Task.user_id, st.Task.id).filter(
@@ -1649,7 +1838,7 @@ async def scheduled_check(context):
 
 
 async def error_handler(update, context):
-    logger.exception("handler error", exc_info=context.error)
+    logger.error("handler error", exc_info=context.error)
 
 
 def main():
@@ -1669,20 +1858,26 @@ def main():
     if app.job_queue is None:
         raise SystemExit("job_queue unavailable - install python-telegram-bot[job-queue]")
 
+    app.add_handler(TypeHandler(Update, log_update), group=-1)
+
     for name, fn in (("start", start_cmd), ("menu", start_cmd), ("help", help_cmd),
                      ("settings", settings_cmd), ("details", details_cmd),
                      ("variant", variant_cmd), ("privacy", privacy_cmd),
                      ("intensity", intensity_cmd), ("risk", intensity_cmd),
-                     ("setreward", setreward_cmd), ("model", model_cmd),
-                     ("payload", payload_cmd), ("imgmodels", imgmodels_cmd),
-                     ("textmodels", textmodels_cmd), ("modeltest", modeltest_cmd),
+                     ("setreward", admin_only(setreward_cmd)), ("model", admin_only(model_cmd)),
+                     ("payload", admin_only(payload_cmd)),
+                     ("imgmodels", admin_only(imgmodels_cmd)),
+                     ("textmodels", admin_only(textmodels_cmd)),
+                     ("modeltest", admin_only(modeltest_cmd)),
                      ("location", location_cmd), ("clear", clear_location),
                      ("reset", reset_cmd), ("avatar", avatar_cmd), ("reward", reward_cmd),
-                     ("debugavatar", debugavatar_cmd), ("tryn", tryn_cmd),
-                     ("testreward", testreward_cmd), ("skip", skip_cmd),
+                     ("debugavatar", admin_only(debugavatar_cmd)),
+                     ("tryn", admin_only(tryn_cmd)),
+                     ("testreward", admin_only(testreward_cmd)), ("skip", skip_cmd),
                      ("gender", gender_cmd), ("outfit", outfit_cmd), ("kinks", kinks_cmd),
                      ("task", task_cmd), ("status", status_cmd), ("rewards", rewards_cmd),
-                     ("schedule", schedule_cmd), ("interval", interval_cmd)):
+                     ("schedule", schedule_cmd), ("interval", interval_cmd),
+                     ("logs", admin_only(logs_cmd))):
         app.add_handler(CommandHandler(name, fn))
 
     for pattern, fn in (
