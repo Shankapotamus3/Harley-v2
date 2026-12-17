@@ -57,18 +57,29 @@ DEICTIC_RE = re.compile(
     r"\b(?:who|anyone|anybody)\b[^?.!]{0,15}\b(?:see|sees|looking at)\b[^?.!]{0,15}"
     r"\b(?:these|them|those|it)\b", re.IGNORECASE)
 
-PHOTO_PRIVACY_DIRECTIVE = """PHOTO PRIVACY QUESTION - they just asked about the pictures.
-Answer it, in this order, two or three sentences total:
-1. One short jab. They're being a bit precious. A clause is enough.
-2. The facts, in your own words: the pictures go straight to a private store tied to them.
-   Nothing is posted, nothing is published, there is no album or gallery or page, and nobody
-   else browses it. Only you look. Nothing is shared with anyone - not other subs, not other
-   boyfriends, not anywhere. If they ask about a link, it is a long random address nobody has
-   but them. If they ask who checks the pictures, it is you and the thing that checks the task,
-   no humans.
-3. The out: if they're still twitchy they can delete the picture out of the chat.
-Never say encrypted, never claim an album, never claim you share them. Don't name the hosting
-company unless they do. One emoji in the whole message, at the end if anywhere."""
+PHOTO_PRIVACY_DIRECTIVE = """PHOTO PRIVACY QUESTION - they asked about the pictures. This is CHAT,
+not a task. TWO short paragraphs, then stop. No order, no task, no "now do this".
+
+PARAGRAPH 1 - one short jab, then the facts. All three, in your own words:
+  - the pictures sit in a private folder with their name on it. Call it a folder - never an album,
+    never a gallery, never a feed.
+  - nothing is posted, nothing is published, nothing is browsable. Only you look.
+  - nothing is shared. Not with other subs, not with other boyfriends, not anywhere.
+PARAGRAPH 2 - the out, in the LAST sentence, every time: if they're still twitchy they can delete
+  the picture out of the chat.
+
+If they ask about a link: a long random address nobody has but them.
+If they ask who checks it: you, plus the thing that checks the task. No humans.
+Do not invent anything you weren't told. "Say the word and I'll send it to my other boys" is not a
+feature - do not promise it.
+Never say encrypted. Don't name the hosting company unless they do. One emoji, once.
+"Mommy" once at most."""
+
+CHAT_RULES = """CHAT, NOT A TASK:
+- This is conversation. Do not issue an order unless they ask for one or clearly want one.
+- If a task is open it is already on their screen. Mention it in one clause at most, and only if
+  it is relevant. Do not re-describe it and do not add to it.
+- Two short paragraphs. Stop when you have answered."""
 
 
 def _is_photo_privacy_question(text, state=None):
@@ -725,9 +736,10 @@ async def chat_handler(update, context):
         session.close()
     extra = _chat_context(state)
     if task:
-        first = task.task_text.split(".")[0]
-        extra += f"\nOpen task (already sent - do not restate it): {first[:160]}"
-    system = HARLEY_VOICE + (f"\n\nCURRENT SITUATION:\n{extra}" if extra else "")
+        extra += "\nAn open task is already on their screen - do not repeat it or add to it."
+    system = HARLEY_VOICE + "\n\n" + CHAT_RULES
+    if extra:
+        system += f"\n\nCURRENT SITUATION:\n{extra}"
     history = state.get("history") or []
     if history and history[-1].get("role") == "assistant":
         system += (f"\n\nYOUR LAST MESSAGE - do not reuse its opening, its structure, or its "
@@ -740,10 +752,14 @@ async def chat_handler(update, context):
     history = (history + [{"role": "user", "content": msg.text.strip()}])[-20:]
     state["history"] = history
     await context.bot.send_chat_action(chat_id=msg.chat_id, action="typing")
-    reply = await venice.chat(history[-20:], system, temperature=0.95, max_tokens=220,
+    reply = await venice.chat(history[-20:], system, temperature=0.95, max_tokens=160,
                               frequency_penalty=0.6)
     if not reply:
         reply = "Lost my train of thought. Say that again?"
+    if asked_privacy:
+        reply = re.sub(r"\balbums?\b", "folder", reply, flags=re.IGNORECASE)
+        if not re.search(r"\b(delete|deleting|remove|erase)\b", reply, re.IGNORECASE):
+            reply = reply.rstrip() + " Go on, delete it out the chat if you're still twitchy."
     msglog.info("BOT | uid=%s | %s", user.id, _clip(reply))
     await asyncio.to_thread(st.log_event, user.id, "out", "text", reply)
     state["history"] = (history + [{"role": "assistant", "content": reply}])[-20:]
