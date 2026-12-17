@@ -41,7 +41,8 @@ Public trades the act down for the number. Out there the band is capped at 3, or
 is only two or three people, so a 5 on the readout is still something they can get away with. Quick
 is forced regardless of rung, props are gone, and sustained action is banned outright - a held pose
 is a held pose with someone walking past it. The quiet spot is not optional; without it the task is
-not safe, it is just hopeful. Only the readout scales with public, never the act.
+not safe, it is just hopeful. The code supplies it when the model forgets, so it is never a
+rejection. Only the readout scales with public, never the act.
 
 Naked splits two ways. Naked with nothing on has no garment to name. Naked apart from one thing
 has exactly that one thing - and the checks judge against what is actually worn, not a blanket ban.
@@ -51,11 +52,11 @@ Quick tasks use short single-action moves and may name one fitting, not build ar
 carry no props, except one worn item when a selected kink needs something on the body.
 Sustained action (edging, holding a pose) is only allowed once cover is named.
 
-Intensity sets a ceiling, not a slot. The roll is weighted to the top but never exceeds it - a
-brutal mostly hands back 5s, sometimes a 4, and now and then a 2 as a breather. Public never
-changes the band - it scales the number the sub is shown, because the same act is a bigger deal
-in an aisle. Alone, the band holds but the body runs ahead: nothing can walk in, so a 1 can
-still take their clothes off.
+Intensity sets a ceiling, not a slot. The roll is weighted to the top but never exceeds it. Brutal
+is a permission, not a promise: it mostly hands back 5s, sometimes a 4, and a set share of the
+time a breather two bands down. Public never changes the band - it scales the number the sub is
+shown, because the same act is a bigger deal in an aisle. Alone, the band holds but the body runs
+ahead: nothing can walk in, so a 1 can still take their clothes off.
 
 Public also carries a crowd count. Three people spread across a shop floor leave room for a held
 pose; a Saturday crowd takes a band off and brings the cover requirement down a step, because
@@ -65,7 +66,8 @@ At home with nobody in, another room is not exposure. Only the window or the doo
 raises the rung - one step for the glass, two for leaving.
 
 Attire drives the Move. Naked means a stance and no garment named. Underwear alone means the
-waistband and nothing else. Nothing under the legwear means the legwear, not boxers.
+waistband and nothing else. Nothing under the legwear means the legwear, not boxers. The wardrobe
+is listed back to the model verbatim and naming anything outside it is a hard failure.
 
 Excursions are the profile's moves. A move that leaves the room is offered before the task is
 written, so the sub can say whether it is reachable. Going out of the room means covering up
@@ -108,8 +110,11 @@ MAX_EXCURSION_TRIES = 2
 # The ceiling each intensity allows. The roll below never exceeds it.
 INTENSITY_CEILING = {"soft": 1, "gentle": 2, "standard": 3, "harsh": 4, "brutal": 5}
 DEFAULT_CEILING = 3
-# Steepness of the falloff toward the ceiling. 1.0 spreads wide; higher clusters at the top.
-BAND_FALLOFF = 1.0
+# Steepness of the falloff toward the ceiling. 0.0 is flat across the whole range; higher
+# clusters at the top. 1.0 is a cliff - a band 1 under brutal is barely 9%.
+BAND_FALLOFF = float(os.getenv("BAND_FALLOFF", "0.6"))
+# A breather regardless of ceiling. Brutal is a permission, not a promise.
+BREATHER_CHANCE = float(os.getenv("BREATHER_CHANCE", "0.15"))
 # Public multiplies the readout, never the act. A 3 in an aisle reads as a 5.
 PUBLIC_SCALE = 2
 # Alone, the risk is not exposure - nothing can walk in. The body runs two bands ahead.
@@ -171,8 +176,9 @@ KINK_PROOF = {
     "exposure": ("bare", "naked", "skin", "exposed", "on show", "waistband", "out over"),
     "exhibitionism": ("window", "glass", "door", "outside", "street", "balcony", "landing",
                       "pavement", "porch", "step out"),
-    "humiliation": ("ridiculous", "silly", "whole of you", "full length"),
-    "degradation": ("floor", "kneel", "face down", "low"),
+    "humiliation": ("ridiculous", "silly", "whole of you", "full length", "good little",
+                    "toy"),
+    "degradation": ("floor", "kneel", "face down", "low", "ground", "little"),
     "social_media": ("post", "posted", "caption", "grid"),
     "roleplay": ("dressed as", "playing", "in character", "as a"),
     "watersports": ("wet", "piss", "toilet", "bath", "damp"),
@@ -267,14 +273,14 @@ PROP_WORDS = ("propped", "prop your", "prop it", "balance it", "balances it",
               "set the phone", "stand it up", "leans against", "against the wall")
 
 # Garment families. A family fails only if no member of it is actually worn - naming trousers
-# over jeans is fine, naming a skirt over jeans is not.
+# over jeans is fine, naming a skirt over jeans is not. "top" is left out of the upper family
+# because "top of the arse" and "top band" trip it constantly.
 GARMENT_GROUPS = (
     ("jeans", "denim", "trousers", "pants", "chinos", "joggers", "sweatpants", "cargo",
      "slacks"),
     ("shorts",), ("skirt",), ("dress",),
     ("boxers", "briefs", "panties", "knickers", "thong", "jock", "underwear", "g-string"),
-    ("shirt", "tee", "top", "blouse", "jumper", "hoodie", "pullover", "sweater", "vest",
-     "crop"),
+    ("shirt", "tee", "blouse", "jumper", "hoodie", "pullover", "sweater", "vest", "crop"),
     ("bra",), ("leggings", "tights", "stockings"),
 )
 
@@ -541,6 +547,12 @@ def _bare(kink):
     return kink.replace("kink_", "", 1)
 
 
+def _garment_list(outfit):
+    """The wardrobe, split so the model cannot read it as one long name."""
+    parts = re.split(r",| with | and ", outfit or "")
+    return ", ".join(p.strip() for p in parts if p.strip()) or outfit
+
+
 def _gear_notes(outfit):
     low = (outfit or "").lower()
     hits = []
@@ -684,6 +696,9 @@ def subject_noun(state, outfit):
     low = (outfit or "").lower()
     if "cage" in low or "chastity" in low:
         return "cage"
+    # The variant wins over the gender label - a female sub can be packing.
+    if (state.get("variant") or "") == "penis":
+        return "cock"
     return {"male": "cock", "trans": "cock", "female": "pussy"}.get(state.get("gender"), "it")
 
 
@@ -693,9 +708,12 @@ def _noun(subject):
 
 def _roll_band(ceiling):
     ceiling = max(1, min(5, ceiling))
+    if ceiling == 1:
+        return 1
+    # A breather now and then whatever the ceiling. Brutal is a permission, not a promise.
+    if random.random() < BREATHER_CHANCE:
+        return random.randint(1, max(1, ceiling - 2))
     levels = list(range(1, ceiling + 1))
-    if len(levels) == 1:
-        return ceiling
     weights = [1.0 / (ceiling - level + 1) ** BAND_FALLOFF for level in levels]
     return random.choices(levels, weights=weights, k=1)[0]
 
@@ -917,7 +935,7 @@ _BEAT_STOP = {"held", "hold", "holding", "something", "against", "behind", "back
 
 def _kink_words(kink):
     bare = _bare(kink)
-    words = set(kinks.KINK_TELLS.get(bare, ()))
+    words = set(kinks.KINK_TELLS.get(bare, ())) | set(KINK_PROOF.get(bare, ()))
     for line in (KINK_BEAT.get(bare), KINK_VERBAL.get(bare)):
         if line:
             words.update(w for w in re.findall(r"[a-z']+", line.lower())
@@ -959,7 +977,8 @@ def _checks(low, ctx):
     if ctx["band"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS), True
     if ctx["public"]:
-        yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS), True
+        # Soft: the code supplies the walk when the model forgets, so this can never strand a task.
+        yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS), False
         yield "sustained in public", any(re.search(p, low) for p in PUBLIC_LONG_PATTERNS), True
     elif ctx["rung"] >= 2 and ctx["band"] >= ctx["cover_at"] and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
@@ -992,8 +1011,9 @@ def _checks(low, ctx):
             # Soft: the frame sentence is wording, and two kinks means two chances to miss.
             yield f"kink '{bare}' not shown", not any(
                 w in ctx["photo"] for w in proof), False
-    # One of two landing is fine. Neither landing means the kinks were decoration.
-    if len(ctx["selected"]) > 1 and len(missed) == len(ctx["selected"]):
+    # Two verbal kinks are the least reliable thing here - their tells are abstractions. Only
+    # hold the attempt when something physical was supposed to be in the frame.
+    if any(_bare(k) in KINK_BEAT for k in ctx["selected"]) and len(missed) == len(ctx["selected"]):
         yield "no kink landed", True, True
 
 
@@ -1113,6 +1133,9 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
             chosen, subject, blocker_text, crowd, cover_at, excursion):
     level = privacy.EXPOSURE_LADDER[rung]
     body_parts, note = GENDER_GUIDELINES.get(gender, GENDER_GUIDELINES["nonbinary"])
+    # A female sub with a penis variant has to be described as one, not told "no cock".
+    if gender == "female" and (state.get("variant") or "") == "penis":
+        body_parts, note = GENDER_GUIDELINES["trans"]
     legwear = _has_legwear(outfit)
     known = outfit != FALLBACK_OUTFIT
     nude = _nude(outfit)
@@ -1255,6 +1278,7 @@ Cover (required): {cover_line}{cover}
 {kink_lines}
 Phone: {phone}
 Wearing: {outfit}
+ONLY THESE GARMENTS EXIST: {_garment_list(outfit)}. If it is not in that list, it is not on them.
 {lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, rung, relocating, public)}Gear physics - obey these: {gear_text}
 {anatomy_text}
 DESIRED: {desired_text}
@@ -1453,11 +1477,10 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
                  or contract.guard_standing(low, who))
         if broke:
             hard.append(f"contract: {broke}")
-        # One structural miss does not need a fresh roll - the fix is mechanical and the rest
-        # of the task is fine. Re-rolling risks losing the parts that already worked.
-        if body and set(hard) == {"no quiet spot"}:
+        # The walk to cover is the one structural thing the code can always fix, so it is never
+        # a rejection - prefix it and keep everything else the model got right.
+        if body and public and not any(w in low for w in RELOCATE_WORDS):
             body = f"Get somewhere quiet first, then: {body[0].lower()}{body[1:]}"
-            hard = []
             soft.add("quiet spot prepended")
         if body and not hard:
             logger.info(f"task ok on attempt {attempt} at band {band} body {skin_band}"
