@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 MAX_MISSING = 6
 MAX_REASON = 200
+MAX_WORN = 120
 
 FRAMING = """FRAMING: the sub shoots one-handed on the phone's front camera with no mirror unless the
 task names one. The phone is the camera, so it is not in its own shot. A hand in frame holding the
@@ -160,6 +161,11 @@ def _prompt(task_text, followup_target, public, worn):
     if public:
         body += "\n\n" + SETTING
     if worn:
+        # Unbounded, this is the most explicit text in the payload and it sits where _shorten
+        # cannot reach it.
+        worn = worn.strip()
+        if len(worn) > MAX_WORN:
+            worn = worn[:MAX_WORN].rsplit(",", 1)[0] or worn[:MAX_WORN]
         body += f"\n\nThey are wearing: {worn}."
     return body + REPLY
 

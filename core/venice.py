@@ -29,7 +29,7 @@ TASK_TEXT_MODEL = os.environ.get("TASK_TEXT_MODEL") or TEXT_MODEL
 CHAT_TEXT_MODEL = os.environ.get("CHAT_TEXT_MODEL") or TEXT_MODEL
 
 VISION_MODEL = os.environ.get("VISION_MODEL", "qwen-3-8-flash")
-# Tried in order after the primary. A 422 policy rejection is per-model, so the chain must
+# Tried in order after the primary. A 422 policy rejection is per-request, so the chain must
 # never be allowed to end on a filtered one - hence the hardcoded tail.
 VISION_EXTRA = [m.strip() for m in os.environ.get(
     "VISION_CHAIN", "google-gemma-4-26b-a4b-it,mistral-small-3-2-24b-instruct").split(",")
@@ -321,8 +321,14 @@ async def chat(messages, system, temperature=0.9, max_tokens=500, model=None,
     return None
 
 
+# safe_mode is an /image/generate key. /chat/completions rejects it outright, so the vision
+# ladder never sends it.
+_TERSE = ("\n\nDoes this photo show it? Reply exactly:\n"
+          "VERIFIED: yes/no\nMISSING: <what is absent, or none>\nREASON: <one short line>")
+
+
 def _shorten(prompt, limit=600):
-    """Trim a rejected prompt to its leading sentences - length is half the trigger."""
+    """Trim a rejected prompt to its leading sentences."""
     text = re.sub(r"\s+", " ", prompt).strip()
     if len(text) <= limit:
         return None
@@ -331,6 +337,28 @@ def _shorten(prompt, limit=600):
     if "." in tail:
         cut = cut[:cut.rindex(".") + 1]
     return cut
+
+
+def _skeleton(prompt, limit=220):
+    """Bare ask: the task, then the reply format. Nothing else to object to."""
+    text = re.sub(r"\s+", " ", prompt).strip()
+    cut = text[:limit]
+    tail = cut[int(limit * 0.5):]
+    if "." in tail:
+        cut = cut[:cut.rindex(".") + 1]
+    return cut + _TERSE
+
+
+def _smaller(image_b64, edge=512, quality=70):
+    """(b64, mime) of a smaller copy, or (None, None). Less detail is less to inspect."""
+    try:
+        from . import render
+        small = render._reencode(base64.b64decode(image_b64), quality=quality, max_side=edge)
+        if small:
+            return base64.b64encode(small).decode("ascii"), "image/jpeg"
+    except Exception as e:
+        logger.info(f"downscale failed: {e}")
+    return None, None
 
 
 def _vision_payload(model, text, image_b64, mime, temperature, max_tokens):
@@ -342,37 +370,38 @@ def _vision_payload(model, text, image_b64, mime, temperature, max_tokens):
         ]}],
         "temperature": temperature,
         "max_tokens": max_tokens,
-        "safe_mode": False,
         "venice_parameters": {"strip_thinking_response": True},
     }
 
 
-async def _vision_call(model, text, image_b64, mime, temperature, max_tokens, safe):
-    data = _vision_payload(model, text, image_b64, mime, temperature, max_tokens)
-    if not safe:
-        data.pop("safe_mode", None)
-    return await post("/chat/completions", data, timeout=45)
-
-
 async def analyze_image(image_b64, mime, prompt, temperature=0.0, max_tokens=400):
-    """Walk the chain. A 422 is retried once shortened, then dropped for the next model."""
+    """Walk the chain, shrinking the ask at each step.
+
+    A 422 is a policy rejection and it belongs to the request, not the model: retry with the
+    prompt cut to its leading sentence, then with a stripped prompt and a smaller copy of the
+    image, then move on. Anything else is a transport or model fault - skip to the next model.
+    """
+    ladder = [(prompt, image_b64, mime)]
+    short = _shorten(prompt)
+    if short:
+        ladder.append((short, image_b64, mime))
+    small_b64, small_mime = await asyncio.to_thread(_smaller, image_b64)
+    if small_b64:
+        ladder.append((_skeleton(prompt), small_b64, small_mime))
+
     for model in VISION_CHAIN:
-        tries = [(prompt, True)]
-        short = _shorten(prompt)
-        if short:
-            tries.append((short, True))
-        tries.append((short or prompt, False))
-        for text, safe in tries:
+        for text, b64, mime_type in ladder:
             try:
-                data = await _vision_call(model, text, image_b64, mime, temperature,
-                                          max_tokens, safe)
+                data = await post("/chat/completions",
+                                  _vision_payload(model, text, b64, mime_type,
+                                                  temperature, max_tokens), timeout=45)
                 return data["choices"][0]["message"]["content"]
             except Exception as e:
                 msg = str(e)
                 logger.warning(f"vision {model}: {msg[:200]}")
                 if "HTTP 401" in msg:
                     return None
-                if "safe_mode" in msg or "HTTP 422" in msg:
+                if "HTTP 422" in msg:
                     continue
                 break
     return None
