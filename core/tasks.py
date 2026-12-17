@@ -13,6 +13,11 @@ object is ever fetched per task. Only in public is anything gated, because only 
 there nowhere to get it from. Some tasks carry no kink; a plain strip is a valid task, but a kink
 marked YES is never dropped for a plain roll.
 
+A physical kink is only reliable when it IS the action. Where one exists, KINK_MOVES supplies a
+Move that already does it, so the proof words come from the frame rather than from a sentence the
+model has to remember. Two physical kinks against one fixed Move is where both get dropped, so
+they cap at one.
+
 The band paces the strip, not the kinks. When the Move is a stance - naked or underwear only -
 there is no strip to describe, so the kink limit stays open at any band. The one-object limit
 only applies where the band really is a one-garment reveal.
@@ -261,6 +266,18 @@ GENERIC_FITTINGS = {"seating", "car park", "concourse", "window", "door", "floor
 PROP_WORDS = ("propped", "prop your", "prop it", "balance it", "balances it",
               "set the phone", "stand it up", "leans against", "against the wall")
 
+# Garment families. A family fails only if no member of it is actually worn - naming trousers
+# over jeans is fine, naming a skirt over jeans is not.
+GARMENT_GROUPS = (
+    ("jeans", "denim", "trousers", "pants", "chinos", "joggers", "sweatpants", "cargo",
+     "slacks"),
+    ("shorts",), ("skirt",), ("dress",),
+    ("boxers", "briefs", "panties", "knickers", "thong", "jock", "underwear", "g-string"),
+    ("shirt", "tee", "top", "blouse", "jumper", "hoodie", "pullover", "sweater", "vest",
+     "crop"),
+    ("bra",), ("leggings", "tights", "stockings"),
+)
+
 GENDER_GUIDELINES = {
     "male": (["flat chest", "abs", "cock", "balls", "ass"],
              "male - say chest, never breasts, and never cunt or pussy"),
@@ -482,6 +499,10 @@ KINK_MOVES = {
                     "step out onto the doorstep and leave the door open behind you",
                     "stand on the landing outside the door where the stairwell can see"],
     },
+    "spanking": ["turn your back, waistband to mid-thigh, and push your arse out at the lens"],
+    "cbt": ["get the balls out over the waistband and hold them up in one hand"],
+    "nipple": ["pull the hem up over one nipple and pinch it, holding it clear"],
+    "anal": ["turn your back, waistband to mid-thigh, and get the plug's base showing"],
 }
 
 VOICE = """SHE IS TALKING TO HIM. This is not a brief and not a set of instructions - it is Harley
@@ -616,6 +637,18 @@ def _one_fetch(selected, outfit):
         used = used or needs
         kept.append(kink)
     return kept
+
+
+def _wrong_garment(low, outfit):
+    """Garment families the task names that they are not wearing."""
+    worn = (outfit or "").lower()
+    bad = []
+    for group in GARMENT_GROUPS:
+        if not any(re.search(rf"\b{w}", low) for w in group):
+            continue
+        if not any(re.search(rf"\b{w}", worn) for w in group):
+            bad.append(group[0])
+    return bad
 
 
 def _photo_clause(text):
@@ -792,6 +825,7 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - One garment moves. If the Move takes trousers down, the thong goes with them - it is not a second action.
 - If gear comes off the body, say so, and stop describing it as worn.
 - Only garments named in Wearing exist.
+- If Wearing is just "clothing", nothing is known: name no garment at all - no skirt, no trousers, no boxers. "The waistband", "the band", "the fabric" is all you have.
 - A garment goes to mid-thigh or to the ankles. Pick one, never both.
 - The Skin cap is hard. "Strip to nothing but" is only legal at 4-5.
 - English only. No foreign words, no foreign headings.
@@ -918,6 +952,9 @@ def _checks(low, ctx):
             yield "garment named while naked", any(w in low for w in GARMENT_WORDS), False
     if ctx["no_under"]:
         yield "underwear named with none worn", any(w in low for w in UNDERWEAR_WORDS), True
+    wrong = _wrong_garment(low, ctx["outfit"])
+    if wrong:
+        yield f"garment not worn ({', '.join(wrong)})", True, True
     yield "language drift", any(f" {w} " in f" {low} " for w in NON_ENGLISH), True
     if ctx["band"] >= 3:
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS), True
@@ -940,15 +977,13 @@ def _checks(low, ctx):
     if ctx["public"] and ctx["band"] >= 5:
         yield "no hold at 5", not any(w in low for w in ("held", "hold", "count", "second")), False
 
-    for index, kink in enumerate(ctx["selected"]):
+    missed = []
+    for kink in ctx["selected"]:
         bare = _bare(kink)
         words = _kink_words(kink)
-        if words:
-            # Hard only when it is the whole brief. With two kinks there are two chances to
-            # miss and three attempts, so a hard miss on both compounds into a guaranteed fail.
-            yield (f"kink '{bare}' not mentioned",
-                   not any(w in low for w in words),
-                   index == 0 and len(ctx["selected"]) == 1)
+        if words and not any(w in low for w in words):
+            missed.append(bare)
+            yield f"kink '{bare}' not mentioned", True, False
         if bare == "exhibitionism":
             yield ("exhibitionism with no exposure",
                    not any(w in low for w in EXPOSURE_WORDS), ctx["alone"])
@@ -957,6 +992,9 @@ def _checks(low, ctx):
             # Soft: the frame sentence is wording, and two kinks means two chances to miss.
             yield f"kink '{bare}' not shown", not any(
                 w in ctx["photo"] for w in proof), False
+    # One of two landing is fine. Neither landing means the kinks were decoration.
+    if len(ctx["selected"]) > 1 and len(missed) == len(ctx["selected"]):
+        yield "no kink landed", True, True
 
 
 def _reconcile(stated, default, location):
@@ -1076,6 +1114,7 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     level = privacy.EXPOSURE_LADDER[rung]
     body_parts, note = GENDER_GUIDELINES.get(gender, GENDER_GUIDELINES["nonbinary"])
     legwear = _has_legwear(outfit)
+    known = outfit != FALLBACK_OUTFIT
     nude = _nude(outfit)
     under_only = _underwear_only(outfit)
     no_under = _no_underwear(outfit)
@@ -1178,6 +1217,10 @@ def _prompt(state, prof, outfit, gender, location, others, baseline, stated, def
     elif no_under:
         lower_line = ("Nothing is worn under the legwear - do not name boxers, briefs or "
                       "panties. The garment and its waistband are all there is.\n")
+    elif not known:
+        lower_line = ("Nothing is known about what they are wearing. Name no garment - no "
+                      "skirt, no trousers, no dress, no boxers. The waistband, the band or the "
+                      "fabric, and nothing else.\n")
     elif legwear:
         lower_line = ""
     else:
@@ -1209,12 +1252,13 @@ Cover during the task: {level}
 Cover (required): {cover_line}{cover}
 {crowd_line}{risk_line}
 {skin_line}
+{kink_lines}
 Phone: {phone}
 Wearing: {outfit}
 {lower_line}{_travel(outfit, relocating)}{_underdressed(outfit, location, rung, relocating, public)}Gear physics - obey these: {gear_text}
 {anatomy_text}
 DESIRED: {desired_text}
-{use_text}{kink_lines}
+{use_text}
 
 KNOWN BLOCKERS HERE - do not build around these:
 {blocker_text}
@@ -1339,7 +1383,17 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
     else:
         selected = _select_kinks(yes, okay, state.get("last_kinks_used") or [], limit=limit)
         selected = _one_fetch(selected, outfit)
+        # Two physical kinks against one fixed Move is where both get dropped.
+        if sum(1 for k in selected if _bare(k) in KINK_BEAT) > 1:
+            selected = selected[:1]
     chosen = _pick_move(skin_band, state, subject, quick, public, body_alone, nude, under_only)
+
+    # A physical kink is only reliable when it IS the action, not a sentence bolted on after it.
+    for k in selected:
+        alt = KINK_MOVES.get(_bare(k))
+        if alt and _bare(k) != "exhibitionism" and skin_band >= 3:
+            chosen = random.choice(alt)
+            break
 
     # Exhibitionism has to put them at glass or a door, or it is just a task with a word in it.
     if not public and "kink_exhibitionism" in selected and not any(
@@ -1369,7 +1423,7 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
             fetched |= set(KINK_KIT_WORDS.get(_bare(k), ())) | {_bare(k)}
 
     ctx = {"forbidden": {_bare(k) for k in forbidden}, "gender": gender,
-           "caged": "cage" in outfit.lower(),
+           "caged": "cage" in outfit.lower(), "outfit": outfit,
            "legwear": _has_legwear(outfit), "travel": _relocates(move) or _relocates(chosen),
            "band": skin_band, "selected": selected, "quick": quick, "nude": nude,
            "under_only": under_only, "no_under": no_under, "cover_at": cover_at,
