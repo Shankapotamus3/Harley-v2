@@ -29,17 +29,17 @@ TASK_TEXT_MODEL = os.environ.get("TASK_TEXT_MODEL") or TEXT_MODEL
 CHAT_TEXT_MODEL = os.environ.get("CHAT_TEXT_MODEL") or TEXT_MODEL
 
 VISION_MODEL = os.environ.get("VISION_MODEL", "qwen-3-8-flash")
-# Tried in order after the primary. A 422 policy rejection is per-request, so the chain must
-# never be allowed to end on a filtered one - hence the hardcoded tail.
-VISION_EXTRA = [m.strip() for m in os.environ.get(
-    "VISION_CHAIN", "google-gemma-4-26b-a4b-it,mistral-small-3-2-24b-instruct").split(",")
-    if m.strip()]
 _VISION_TAIL = ("google-gemma-4-26b-a4b-it", "mistral-small-3-2-24b-instruct")
+# Blank counts as unset here. A var that exists with "" returns "" from environ.get, so the
+# fallback string would never apply and the chain would collapse to the primary alone.
+VISION_EXTRA = [m.strip() for m in os.environ.get("VISION_CHAIN", "").split(",") if m.strip()]
 
 
 def _vision_chain():
+    """Primary, then the tail, then anything else in env. The tail is unconditional so no env
+    value can leave the chain shorter than three."""
     seen, out = set(), []
-    for m in [VISION_MODEL] + VISION_EXTRA + list(_VISION_TAIL):
+    for m in [VISION_MODEL] + list(_VISION_TAIL) + VISION_EXTRA:
         if m and m not in seen:
             seen.add(m)
             out.append(m)
@@ -47,6 +47,10 @@ def _vision_chain():
 
 
 VISION_CHAIN = _vision_chain()
+if not VISION_CHAIN:
+    VISION_CHAIN = list(_VISION_TAIL)
+# Boot line. If this is missing from the logs, the build did not take.
+logger.info(f"vision chain: {VISION_CHAIN}")
 
 PROBE_MODELS = [m.strip() for m in os.environ.get(
     "PROBE_MODELS", "openai-gpt-oss-120b,gemma-4-31b-it").split(",") if m.strip()]
@@ -356,6 +360,7 @@ def _smaller(image_b64, edge=512, quality=70):
         small = render._reencode(base64.b64decode(image_b64), quality=quality, max_side=edge)
         if small:
             return base64.b64encode(small).decode("ascii"), "image/jpeg"
+        logger.info("downscale produced nothing")
     except Exception as e:
         logger.info(f"downscale failed: {e}")
     return None, None
@@ -386,24 +391,29 @@ async def analyze_image(image_b64, mime, prompt, temperature=0.0, max_tokens=400
     if short:
         ladder.append((short, image_b64, mime))
     small_b64, small_mime = await asyncio.to_thread(_smaller, image_b64)
-    if small_b64:
-        ladder.append((_skeleton(prompt), small_b64, small_mime))
+    # A downscale that fails is not a dead rung - strip the prompt against the original.
+    ladder.append((_skeleton(prompt), small_b64 or image_b64, small_mime or mime))
+    chain = VISION_CHAIN or list(_VISION_TAIL)
+    logger.info(f"vision ladder {len(ladder)} rungs, chain {chain}")
 
-    for model in VISION_CHAIN:
-        for text, b64, mime_type in ladder:
+    for model in chain:
+        for rung, (text, b64, mime_type) in enumerate(ladder, start=1):
             try:
                 data = await post("/chat/completions",
                                   _vision_payload(model, text, b64, mime_type,
                                                   temperature, max_tokens), timeout=45)
+                if rung > 1:
+                    logger.info(f"vision {model}: cleared on rung {rung}")
                 return data["choices"][0]["message"]["content"]
             except Exception as e:
                 msg = str(e)
-                logger.warning(f"vision {model}: {msg[:200]}")
+                logger.warning(f"vision {model} rung {rung}/{len(ladder)}: {msg[:200]}")
                 if "HTTP 401" in msg:
                     return None
                 if "HTTP 422" in msg:
                     continue
                 break
+    logger.warning(f"vision: every rung rejected on all {len(chain)} models")
     return None
 
 
