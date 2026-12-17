@@ -1,3 +1,4 @@
+# core/tasks.py
 """Task generation. The brief is fixed; only the model call retries.
 
 Retries are for wrong facts - female anatomy on a male sub, a cage that is not worn,
@@ -126,9 +127,15 @@ COVER_AT_CROWD = 3
 # something they can get away with, because the readout already carries PUBLIC_SCALE.
 PUBLIC_BAND_CAP = 3
 PUBLIC_BAND_CAP_FEW = 4
-# Words that mean the task will take a while. In public they are the thing that gets you caught.
-PUBLIC_LONG_WORDS = ("until", "keep going", "work yourself", "edge", "hold it there",
-                     "for a slow count")
+# Sustained action is the thing that gets you caught out there. These are matched with word
+# boundaries: a bare substring test lets "edge" hit "ledge" and "hedge", and "until" fires on
+# "until it's out", which is a single action.
+PUBLIC_LONG_PATTERNS = (
+    r"\bwork yourself\b", r"\bkeep going\b", r"\bkeep at it\b", r"\bhold it there\b",
+    r"\bfor a slow count\b", r"\buntil you(?:'re| are) at the edge\b",
+    r"\buntil it(?:'s| is) at the edge\b", r"\bstop(?:ping)? just short\b",
+    r"\bfor (?:a|the) (?:count|minute)\b",
+)
 
 # A physical kink needs the body band that exposes its target. Verbal ones are cheap, not free.
 # Alone at home this floor is skipped - the body is already two bands ahead and nothing is coming.
@@ -544,7 +551,7 @@ def _names_mirror(move):
 
 
 def _sustained(low):
-    return any(w in low for w in SUSTAINED_WORDS)
+    return any(re.search(p, low) for p in PUBLIC_LONG_PATTERNS)
 
 
 def _nude(outfit):
@@ -714,8 +721,12 @@ def _fallback(band, subject, kink, spot, public=False, location="", nude=False):
     if public:
         spot = "somewhere quiet"
     template = NUDE_FALLBACKS[band] if nude else FALLBACKS[band]
-    text = template.format(X=_noun(subject), beat=_beat_for(kink, band),
-                           cover=_spot_phrase(spot))
+    beat = _beat_for(kink, band)
+    # A verbal kink's line is a description of the line, not the line - spliced straight in it
+    # reads like a note to the writer. Fall back to the plain beat instead.
+    if kink and _bare(kink) in KINK_VERBAL and _bare(kink) not in KINK_BEAT:
+        beat = DEFAULT_BEAT[band]
+    text = template.format(X=_noun(subject), beat=beat, cover=_spot_phrase(spot))
     if public:
         return f"Get somewhere quiet first, then: {text[0].lower()}{text[1:]}"
     place = (location or "").split(" - ")[0].strip()
@@ -729,6 +740,7 @@ def _tidy(text):
             if not any(l.strip().upper().startswith(p) for p in BODY_LABELS)]
     text = "\n".join(kept)
     text = text.replace("**", "").replace("__", "")
+    text = re.sub(r"[\u2705\u274c\u2714\u2716\u2b50\ufe0f]+", "", text)
     text = text.replace(" \u2014 ", " - ")
     text = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+)\*", r"\1", text)
     text = re.sub(r"_+", "", text)
@@ -796,7 +808,7 @@ SHARED = """- ONE task only. One TASK line, one SETTING line, one EXPOSURE line.
 - The last sentence names the body part and what is in frame. Never close on "nothing else".
 - At risk 3 and above an anatomy word appears somewhere, or the task is wrong.
 - Never leave a blank, underscore, bracket or dangling punctuation.
-- Write prose only. No headings, no labels, no bold.
+- Write prose only. No headings, no labels, no bold. No tick or cross marks.
 - Say "the photo", never "photos".
 - The pet name and the aside are part of the task, not decoration. Neither counts toward the sentence limit.
 - Do not put the voice in the way of the action. The order comes first, the flourish around it.
@@ -911,7 +923,7 @@ def _checks(low, ctx):
         yield "no anatomy", not any(re.search(rf"\b{w}", low) for w in ANATOMY_WORDS), True
     if ctx["public"]:
         yield "no quiet spot", not any(w in low for w in RELOCATE_WORDS), True
-        yield "sustained in public", any(w in low for w in PUBLIC_LONG_WORDS), True
+        yield "sustained in public", any(re.search(p, low) for p in PUBLIC_LONG_PATTERNS), True
     elif ctx["rung"] >= 2 and ctx["band"] >= ctx["cover_at"] and not ctx["no_cover"]:
         named = any(w in low for w in COVER_WORDS) or ctx["spot"].lower() in low
         yield "no cover named", not named, False
@@ -932,7 +944,11 @@ def _checks(low, ctx):
         bare = _bare(kink)
         words = _kink_words(kink)
         if words:
-            yield f"kink '{bare}' not mentioned", not any(w in low for w in words), index == 0
+            # Hard only when it is the whole brief. With two kinks there are two chances to
+            # miss and three attempts, so a hard miss on both compounds into a guaranteed fail.
+            yield (f"kink '{bare}' not mentioned",
+                   not any(w in low for w in words),
+                   index == 0 and len(ctx["selected"]) == 1)
         if bare == "exhibitionism":
             yield ("exhibitionism with no exposure",
                    not any(w in low for w in EXPOSURE_WORDS), ctx["alone"])
@@ -1383,6 +1399,12 @@ async def generate_task_text(state, session, *, voice, model=None, excursion=Non
                  or contract.guard_standing(low, who))
         if broke:
             hard.append(f"contract: {broke}")
+        # One structural miss does not need a fresh roll - the fix is mechanical and the rest
+        # of the task is fine. Re-rolling risks losing the parts that already worked.
+        if body and set(hard) == {"no quiet spot"}:
+            body = f"Get somewhere quiet first, then: {body[0].lower()}{body[1:]}"
+            hard = []
+            soft.add("quiet spot prepended")
         if body and not hard:
             logger.info(f"task ok on attempt {attempt} at band {band} body {skin_band}"
                         f" shown {shown}"
